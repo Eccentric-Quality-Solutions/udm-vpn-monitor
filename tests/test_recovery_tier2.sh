@@ -194,7 +194,7 @@ EOF
 		'TIER1_THRESHOLD=1' \
 		'TIER2_THRESHOLD=3' \
 		'TIER3_THRESHOLD=5' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -247,7 +247,7 @@ EOF
 		'TIER1_THRESHOLD=1' \
 		'TIER2_THRESHOLD=3' \
 		'TIER3_THRESHOLD=5' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -304,7 +304,7 @@ EOF
 		"LOCATION_TEST_INTERNAL=\"${TEST_PEER_IP}\"" \
 		"LOCATION_TEST2_EXTERNAL=\"${TEST_PEER_IP2}\"" \
 		"LOCATION_TEST2_INTERNAL=\"${TEST_PEER_IP2}\"" \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0' \
 		'ENABLE_SYSTEM_WIDE_FAILURE_DETECTION=0' \
 		'TIER1_THRESHOLD=1' \
@@ -540,11 +540,12 @@ EOF
 		'LOCATION_CHICAGO_INTERNAL="172.31.23.27"' \
 		'LOCATION_LOS_ANGELES_EXTERNAL="172.31.15.215"' \
 		'LOCATION_LOS_ANGELES_INTERNAL="172.31.15.215"' \
-		"TIER1_THRESHOLD=1" \
-		"TIER2_THRESHOLD=3" \
-		"TIER3_THRESHOLD=5" \
-		"ENABLE_XFRM_RECOVERY=0" \
-		"ENABLE_NETWORK_PARTITION_CHECK=0"
+		'TIER1_THRESHOLD=1' \
+		'TIER2_THRESHOLD=3' \
+		'TIER3_THRESHOLD=5' \
+		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_TIER2_IPSEC_RELOAD=1' \
+		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	export CONFIG_FILE="$config_file"
 	export STATE_DIR="${TEST_DIR}"
@@ -552,11 +553,17 @@ EOF
 	mkdir -p "${LOGS_DIR}"
 	local log_file="${LOGS_DIR}/vpn-monitor.log"
 	export LOG_FILE="$log_file"
+	export TEST_CONFIG_FILE="$config_file"
 
 	# Source recovery module and config module (needed for parse_location_config)
 	source_recovery_module
 	# shellcheck source=../lib/config.sh
 	source "${BATS_TEST_DIRNAME}/../lib/config.sh" 2>/dev/null || true
+
+	# Ensure recovery env matches config (direct call does not re-load conf later)
+	export ENABLE_XFRM_RECOVERY=0
+	export ENABLE_TIER2_IPSEC_RELOAD=1
+	export ENABLE_NETWORK_PARTITION_CHECK=0
 
 	# Set up state for CHICAGO peer
 	local location_name="CHICAGO"
@@ -590,7 +597,7 @@ EOF
 	# Verify that the completion message uses CHICAGO, not LOS_ANGELES
 	assert_file_exist "$LOG_FILE"
 	# The completion message should contain CHICAGO in the prefix and the correct IP (172.31.23.27) in the message
-	# Note: With ENABLE_XFRM_RECOVERY=0, this uses ipsec fallback, so message is "Recovery completed" not "Surgical cleanup completed"
+	# Note: With ENABLE_XFRM_RECOVERY=0 and ENABLE_TIER2_IPSEC_RELOAD=1, this uses ipsec fallback, so message is "Recovery completed" not "Surgical cleanup completed"
 	# Log format: [timestamp] [LEVEL] CHICAGO: Recovery completed for (172.31.23.27) ...
 	assert_file_contains "$log_file" "CHICAGO: Recovery completed for (172.31.23.27)"
 	# Verify it does NOT contain LOS_ANGELES with CHICAGO's IP (the bug we're fixing)

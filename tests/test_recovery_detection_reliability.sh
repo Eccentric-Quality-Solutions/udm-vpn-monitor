@@ -75,7 +75,7 @@ RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' || fail "Fixtur
 	# Expected: Script proceeds with recovery escalation when ip command is available (even if ipsec unavailable)
 	# Importance: Ensures recovery works when at least one detection method is available
 	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=10
-RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Keep ip mock (available) - setup_vpn_at_tier_fixture creates it
 	# Don't create ipsec mock (unavailable)
@@ -109,7 +109,7 @@ RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RE
 	# Expected: Script proceeds with recovery escalation when ipsec command is available (even if ip unavailable)
 	# Importance: Ensures recovery works when at least one detection method is available
 	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=10
-RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Remove ip mock (unavailable)
 	rm -f "${TEST_DIR}/ip"
@@ -197,7 +197,7 @@ RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' || fail "Fixtur
 	# Expected: Recovery proceeds normally when failure type is known (e.g., "tunnel_down") even if detection tools limited
 	# Importance: Ensures safeguard doesn't block recovery when we can reliably determine failure type
 	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=10
-RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Keep ip mock (available) - needed to detect tunnel_down failure type
 	# setup_vpn_at_tier_fixture creates mock ip that returns empty (VPN down)

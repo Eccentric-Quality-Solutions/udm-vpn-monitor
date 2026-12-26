@@ -865,99 +865,110 @@ EOF
 # bats test_tags=category:unit
 @test "install.sh handles cron entry conflicts - detects existing entry" {
 	# Purpose: Test verifies that install.sh detects existing cron entries and doesn't create duplicates
-	# Expected: Script detects existing cron entry and warns user without creating duplicate
+	# Expected: Script detects existing cron entry and reinstalls a single replacement
 	# Importance: Prevents duplicate cron entries which could cause multiple instances running
 	cd "$TEST_DIR"
 
-	# Create source files with install.sh and lib directory
 	local test_install
 	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
-	# Remove any existing vpn-monitor entries first (match install.sh: direct and wrapper)
-	clear_vpn_monitor_crontab
+	local out_file result_marker
+	out_file="${TEST_DIR}/install_cron_out.txt"
+	result_marker="${TEST_DIR}/install_cron_marker.txt"
+	rm -f "$out_file" "$result_marker"
 
-	# First installation - creates cron entry
-	run bash "$test_install" --dev --silent
-	assert_success
-
-	# Verify cron entry was created (match has_vpn_monitor_cron_entry: direct and wrapper lines)
-	run crontab -l 2>/dev/null
-	if [[ $status -eq 0 ]] && echo "$output" | grep -q "vpn-monitor"; then
-		# Cron entry exists, now test conflict detection
-		local cron_count
-		cron_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo "0")
-
-		# Re-run install - should remove existing and re-add (update to match config)
-		run bash "$test_install" --dev --silent
-		assert_success
-
-		# Verify existing entry was removed and replaced
-		assert_output --partial "Removed existing vpn-monitor cron entry"
-		assert_output --partial "Cron job installed"
-
-		# Verify only one entry exists (no duplicates)
-		local new_cron_count
-		new_cron_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo "0")
-		if [[ $new_cron_count -ne 1 ]]; then
-			echo "Expected exactly 1 cron entry, but found $new_cron_count" >&2
-			return 1
+	_install_cron_conflict_once() {
+		_clear_vpn_monitor_crontab_unlocked
+		if ! bash "$test_install" --dev --silent >"$out_file" 2>&1; then
+			echo "fail" >"$result_marker"
+			return 0
 		fi
-	else
+		if ! crontab -l 2>/dev/null | grep -q "vpn-monitor"; then
+			echo "skip" >"$result_marker"
+			return 0
+		fi
+		if ! bash "$test_install" --dev --silent >"$out_file" 2>&1; then
+			echo "fail" >"$result_marker"
+			_clear_vpn_monitor_crontab_unlocked
+			return 0
+		fi
+		echo "ok" >"$result_marker"
+		_clear_vpn_monitor_crontab_unlocked
+	}
+	with_crontab_test_lock _install_cron_conflict_once
+
+	local marker
+	marker=$(cat "$result_marker" 2>/dev/null || echo "fail")
+	if [[ "$marker" == "skip" ]]; then
 		skip "Crontab not available or permission denied (test requires crontab access to verify cron conflict detection)"
 	fi
-
-	# Clean up
-	clear_vpn_monitor_crontab
+	assert_equal "$marker" "ok"
+	# shellcheck disable=SC2034
+	output=$(cat "$out_file")
+	status=0
+	assert_output --partial "Removed existing vpn-monitor cron entry"
+	assert_output --partial "Cron job installed"
 }
 
 # bats test_tags=category:unit
 @test "install.sh handles cron entry conflicts - multiple existing entries" {
 	# Purpose: Test verifies that install.sh handles multiple existing cron entries correctly
-	# Expected: Script detects existing entries and warns without creating additional duplicates
+	# Expected: Script detects existing entries and consolidates to a single install entry
 	# Importance: Handles edge case where user may have manually added duplicate entries
 	cd "$TEST_DIR"
 
-	# Create source files with install.sh and lib directory
 	local test_install
 	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
-	# Remove any existing vpn-monitor entries first (match install.sh: direct and wrapper)
-	clear_vpn_monitor_crontab
+	local out_file count_file result_marker
+	out_file="${TEST_DIR}/install_multi_cron_out.txt"
+	count_file="${TEST_DIR}/install_multi_cron_count.txt"
+	result_marker="${TEST_DIR}/install_multi_cron_marker.txt"
+	rm -f "$out_file" "$count_file" "$result_marker"
 
-	# Manually create multiple cron entries (simulating user error or previous issues)
 	local test_cron_entry
 	test_cron_entry="*/1 * * * * ${TEST_DIR}/vpn-monitor/vpn-monitor.sh >> ${TEST_DIR}/vpn-monitor/logs/cron.log 2>&1"
-	(
-		crontab -l 2>/dev/null || true
-		echo "$test_cron_entry"
-		echo "$test_cron_entry"
-	) | crontab - 2>/dev/null || skip "Cannot create test cron entries (requires crontab access)"
 
-	# Count existing entries
-	local initial_count
-	initial_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor.sh" || echo "0")
-	if [[ $initial_count -lt 2 ]]; then
-		skip "Could not create multiple cron entries for test (requires crontab access)"
+	_install_multi_cron_conflict() {
+		_clear_vpn_monitor_crontab_unlocked
+		if ! (
+			crontab -l 2>/dev/null || true
+			echo "$test_cron_entry"
+			echo "$test_cron_entry"
+		) | crontab - 2>/dev/null; then
+			echo "skip" >"$result_marker"
+			return 0
+		fi
+		local initial_count
+		initial_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor.sh" || true)
+		if [[ -z "$initial_count" ]] || [[ "$initial_count" -lt 2 ]]; then
+			echo "skip" >"$result_marker"
+			return 0
+		fi
+		if ! bash "$test_install" --dev --silent >"$out_file" 2>&1; then
+			echo "fail" >"$result_marker"
+			_clear_vpn_monitor_crontab_unlocked
+			return 0
+		fi
+		crontab -l 2>/dev/null | grep -c "vpn-monitor" >"$count_file" || true
+		echo "ok" >"$result_marker"
+		_clear_vpn_monitor_crontab_unlocked
+	}
+	with_crontab_test_lock _install_multi_cron_conflict
+
+	local marker final_count
+	marker=$(cat "$result_marker" 2>/dev/null || echo "fail")
+	if [[ "$marker" == "skip" ]]; then
+		skip "Cannot create test cron entries (requires crontab access)"
 	fi
-
-	# Run install - should remove existing entries and add single entry
-	run bash "$test_install" --dev --silent
-	assert_success
-
-	# Verify existing entries were removed and single entry installed
+	assert_equal "$marker" "ok"
+	# shellcheck disable=SC2034
+	output=$(cat "$out_file")
+	status=0
 	assert_output --partial "Removed existing vpn-monitor cron entry"
 	assert_output --partial "Cron job installed"
-
-	# Verify exactly one entry exists (consolidated from multiple)
-	local final_count
-	final_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo "0")
-	if [[ $final_count -ne 1 ]]; then
-		echo "Expected exactly 1 cron entry after install, but found $final_count" >&2
-		return 1
-	fi
-
-	# Clean up
-	clear_vpn_monitor_crontab
+	final_count=$(cat "$count_file" 2>/dev/null || echo 0)
+	assert_equal "$final_count" 1
 }
 
 # bats test_tags=category:unit
@@ -1069,28 +1080,52 @@ EOF
 		'ENABLE_MONITOR_WRAPPER=1' \
 		'MONITOR_INTERVAL=30'
 
-	clear_vpn_monitor_crontab
+	local marker count1 count2 key_count
+	local marker_file="${TEST_DIR}/idempotent_cron_marker"
+	local count1_file="${TEST_DIR}/idempotent_cron_count1"
+	local count2_file="${TEST_DIR}/idempotent_cron_count2"
+	rm -f "$marker_file" "$count1_file" "$count2_file"
 
-	run bash "$test_install" --dev --silent
-	assert_success
+	_install_idempotent_cron() {
+		_clear_vpn_monitor_crontab_unlocked
+		if ! crontab -l >/dev/null 2>&1 && ! (echo "" | crontab -) 2>/dev/null; then
+			echo "skip" >"$marker_file"
+			return 0
+		fi
+		if ! bash "$test_install" --dev --silent; then
+			echo "fail" >"$marker_file"
+			return 0
+		fi
+		local c
+		c=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || true)
+		if [[ -z "$c" ]] || [[ "$c" -eq 0 ]]; then
+			echo "skip" >"$marker_file"
+			return 0
+		fi
+		echo "$c" >"$count1_file"
+		if ! bash "$test_install" --dev --silent; then
+			echo "fail" >"$marker_file"
+			return 0
+		fi
+		c=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || true)
+		echo "$c" >"$count2_file"
+		echo "ok" >"$marker_file"
+		_clear_vpn_monitor_crontab_unlocked
+	}
+	with_crontab_test_lock _install_idempotent_cron
 
-	local cron_lines
-	cron_lines=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo 0)
-	if [[ "$cron_lines" -eq 0 ]]; then
+	marker=$(cat "$marker_file" 2>/dev/null || echo "fail")
+	if [[ "$marker" == "skip" ]]; then
 		skip "Cron entry not available (requires crontab permissions)"
 	fi
-	assert_equal "$cron_lines" 1
+	assert_equal "$marker" "ok"
+	count1=$(cat "$count1_file" 2>/dev/null || echo 0)
+	count2=$(cat "$count2_file" 2>/dev/null || echo 0)
+	assert_equal "$count1" 1
+	assert_equal "$count2" 1
 
-	run bash "$test_install" --dev --silent
-	assert_success
-	cron_lines=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo 0)
-	assert_equal "$cron_lines" 1
-
-	local key_count
-	key_count=$(grep -c '^ENABLE_MONITOR_WRAPPER=' "${TEST_DIR}/vpn-monitor/vpn-monitor.conf")
+	key_count=$(grep -c '^ENABLE_MONITOR_WRAPPER=' "${TEST_DIR}/vpn-monitor/vpn-monitor.conf" || true)
 	assert_equal "$key_count" 1
-
-	clear_vpn_monitor_crontab
 }
 
 # bats test_tags=category:unit

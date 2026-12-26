@@ -47,7 +47,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Purpose: Test verifies that vpn_at_tier fixture correctly sets up Tier 2 scenario
 	# Expected: Failure count is 3, tier thresholds are set correctly
 	# Importance: Ensures fixture works correctly for Tier 2 tests
-	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Verify state file has correct failure count
 	ensure_state_functions_loaded
@@ -61,6 +61,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	# Verify custom config was applied
 	assert_file_contains "$TEST_CONFIG_FILE" "ENABLE_XFRM_RECOVERY=0"
+	assert_file_contains "$TEST_CONFIG_FILE" "ENABLE_TIER2_IPSEC_RELOAD=1"
 
 	add_mock_to_path
 	remove_mock_from_path

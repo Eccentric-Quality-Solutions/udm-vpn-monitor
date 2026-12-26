@@ -67,6 +67,9 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# shellcheck source=../lib/recovery.sh
 	source "${BATS_TEST_DIRNAME}/../lib/recovery.sh" || true
 
+	# Tier 2 ipsec reload is opt-in (default 0); enable for this strategy path
+	export ENABLE_TIER2_IPSEC_RELOAD=1
+
 	# Test select_recovery_strategy function (no peer IP, forces ipsec reload)
 	declare -A recovery_info
 	select_recovery_strategy "" 2 "recovery_info"
@@ -228,6 +231,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	# Export ENABLE_XFRM_RECOVERY=0 before sourcing (config not loaded when sourcing directly)
 	export ENABLE_XFRM_RECOVERY=0
+	export ENABLE_TIER2_IPSEC_RELOAD=1
 
 	# Source dependencies first (recovery.sh needs logging.sh)
 	# shellcheck source=../lib/logging.sh
@@ -1598,7 +1602,7 @@ EOF
 	# Purpose: Test verifies that xfrm recovery failure falls back to ipsec reload
 	# Expected: When xfrm recovery fails, script falls back to ipsec reload
 	# Importance: Fallback ensures recovery has multiple options when preferred method fails
-	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=1' || fail "Fixture setup failed"
+	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Mock ip command - xfrm recovery fails (delete fails)
 	# Use mock_ip_xfrm_delete with failure flag (0 = fail)
@@ -1755,7 +1759,7 @@ EOF
 	# Purpose: Test verifies that select_recovery_strategy fails when no commands available and xfrm is disabled
 	# Expected: Function returns error and sets RECOVERY_AVAILABLE=0 when xfrm disabled and no ipsec available
 	# Importance: Ensures graceful handling when all recovery tools are unavailable
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=0'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1'
 
 	# Source dependencies first (recovery.sh needs logging.sh and common.sh for check_command_available)
 	# shellcheck source=../lib/logging.sh
@@ -2824,6 +2828,8 @@ EOF
 	# shellcheck source=../lib/recovery.sh
 	source "${BATS_TEST_DIRNAME}/../lib/recovery.sh" || true
 
+	export ENABLE_TIER2_IPSEC_RELOAD=1
+
 	# Test with empty peer IP - should fall back to ipsec_reload for tier 2
 	declare -A recovery_info
 	select_recovery_strategy "" 2 "recovery_info"
@@ -2842,8 +2848,9 @@ EOF
 	# Importance: Configuration should be respected; xfrm recovery should be skipped when disabled
 	setup_vpn_recovery_test_fixture "${TEST_PEER_IP}" || fail "Fixture setup failed"
 
-	# Disable xfrm recovery
+	# Disable xfrm recovery; opt in to Tier 2 ipsec reload
 	export ENABLE_XFRM_RECOVERY=0
+	export ENABLE_TIER2_IPSEC_RELOAD=1
 
 	# Source dependencies first
 	# shellcheck source=../lib/logging.sh
@@ -3184,6 +3191,8 @@ EOF
 	source "${BATS_TEST_DIRNAME}/../lib/logging.sh" || true
 	# shellcheck source=../lib/recovery.sh
 	source "${BATS_TEST_DIRNAME}/../lib/recovery.sh" || true
+
+	export ENABLE_TIER2_IPSEC_RELOAD=1
 
 	# Test xfrm strategy selection (Tier 2 with peer IP)
 	declare -A recovery_info

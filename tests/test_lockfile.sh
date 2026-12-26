@@ -406,10 +406,11 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	# Create a slow mock ip command that pauses long enough for us to catch the lockfile
 	# This is essential for signal handling tests - the script must be running when we send SIGTERM
+	# Under parallel suite load, keep the hold long enough to outlast lock acquisition + signal timing.
 	cat >"${TEST_DIR}/ip" <<'MOCK_EOF'
 #!/bin/bash
 # Slow mock ip command for signal handling test
-sleep 0.5
+sleep 5
 if [[ "$*" == *"xfrm state"* ]]; then
     cat << 'EOF'
 src 192.168.1.1 dst 192.168.1.2
@@ -434,24 +435,39 @@ MOCK_EOF
 	local script_pid=$!
 
 	# Wait for lockfile to exist (file-based sync using helper)
-	if ! wait_for_file "$lockfile" 2; then
+	if ! wait_for_file "$lockfile" 8; then
 		# Script may have finished too quickly - not a valid signal test
 		wait "$script_pid" 2>/dev/null || true
 		skip "Script completed before lockfile could be verified - unable to test signal handling"
 	fi
 
-	# Send SIGTERM to the entire process group (negative PID targets the group)
-	# This ensures the signal reaches the subshell where the trap is set
-	kill -TERM -- -"$script_pid" 2>/dev/null || kill -TERM "$script_pid" 2>/dev/null || true
+	# Prefer TERM to the lock owner recorded in the lockfile (the flock subshell where
+	# the trap is registered). Group kill is a fallback under parallel load when the
+	# lock PID cannot be read yet.
+	local lock_owner_pid=""
+	lock_owner_pid=$(cut -d: -f2 "$lockfile" 2>/dev/null || true)
+	if [[ -n "$lock_owner_pid" ]] && kill -0 "$lock_owner_pid" 2>/dev/null; then
+		kill -TERM "$lock_owner_pid" 2>/dev/null || true
+	else
+		kill -TERM -- -"$script_pid" 2>/dev/null || kill -TERM "$script_pid" 2>/dev/null || true
+	fi
 
 	# Wait for lockfile to be removed (file-based sync using helper)
 	# This indicates the process has exited and cleaned up via trap handler
-	# Using file-based synchronization instead of polling process directly
-	if ! wait_for_file_removed "$lockfile" 2; then
-		# Lockfile still exists after timeout - process may not have cleaned up
-		# Try to wait for process anyway to avoid leaving zombie processes
+	if ! wait_for_file_removed "$lockfile" 15; then
 		wait "$script_pid" 2>/dev/null || true
-		fail "Lockfile was not removed after SIGTERM (timeout after 2s) - trap handler may not have executed"
+		# Last resort: request cleanup via process group + owner again; do not KILL
+		# before asserting — SIGKILL bypasses traps and would leave a lockfile.
+		if [[ -n "$lock_owner_pid" ]]; then
+			kill -TERM "$lock_owner_pid" 2>/dev/null || true
+		fi
+		kill -TERM -- -"$script_pid" 2>/dev/null || kill -TERM "$script_pid" 2>/dev/null || true
+		if ! wait_for_file_removed "$lockfile" 5; then
+			wait "$script_pid" 2>/dev/null || true
+			kill -KILL -- -"$script_pid" 2>/dev/null || kill -KILL "$script_pid" 2>/dev/null || true
+			wait "$script_pid" 2>/dev/null || true
+			fail "Lockfile was not removed after SIGTERM (timeout) - trap handler may not have executed"
+		fi
 	fi
 
 	remove_mock_from_path

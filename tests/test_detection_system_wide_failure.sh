@@ -1126,9 +1126,12 @@ EOF
 
 # bats test_tags=category:high-risk,priority:medium
 @test "system-wide failure detection: stale state with coordination during recovery" {
-	# Purpose: Test verifies that recovery coordination works correctly with stale state during system-wide failure
-	# Expected: Coordinator is set based on stale state detection, and recovery is coordinated even when some locations have recovered
-	# Importance: Tests that coordination mechanism works correctly with the one-cycle-behind behavior
+	# Purpose: Test verifies recovery coordination when SWF is detected from stale failure counts
+	#          (previous cycle) while tunnels are still down so recovery paths run.
+	# Expected: SWF detected from stale counts; first recovering location becomes coordinator;
+	#           non-coordinators skip recovery; next healthy cycle resolves SWF and clears coordinator.
+	# Importance: Coordinator is only created in the recovery path (should_location_attempt_recovery).
+	#             Detection alone with fully healthy tunnels never sets a coordinator.
 	local ip1="192.168.1.1"
 	local ip2="192.168.1.2"
 	local ip3="192.168.1.3"
@@ -1153,19 +1156,19 @@ EOF
 	# Set up state directory
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
 
-	# Step 1: Previous cycle - All locations were failing (set stale failure counts)
+	# Step 1: Previous cycle - All locations were failing (set stale failure counts at tier 2+)
 	ensure_state_functions_loaded
 	set_peer_state "TEST1" "$ip1" "failure_count" "5" || true
 	set_peer_state "TEST2" "$ip2" "failure_count" "5" || true
 	set_peer_state "TEST3" "$ip3" "failure_count" "5" || true
 
-	# Step 2: Current cycle - All locations have recovered (all healthy now), but stale state shows all failing
-	# Mock ip command - all SAs exist (VPNs are healthy)
-	mock_ip_xfrm_state_multiple_peers "$peer_ips" 2000 >/dev/null
-	mock_ipsec_status 0 >/dev/null
+	# Step 2: Current cycle - tunnels still down so recovery is attempted after SWF is
+	# detected from stale state. Coordinator is only set when a location enters recovery.
+	mock_ip_xfrm_state "" "" >/dev/null
+	mock_ipsec_status 1 >/dev/null
 	add_mock_to_path
 
-	# Run script - system-wide failure detection should see stale state and set coordinator
+	# Run script - system-wide failure detection should see stale state; recovery coordinates
 	run bash "$TEST_SCRIPT" --fake
 	assert_success
 
@@ -1174,13 +1177,18 @@ EOF
 	assert_file_contains "$LOG_FILE" "System-wide failure detected"
 	assert_file_contains "$LOG_FILE" "3 of 3 locations failing"
 
-	# Verify coordinator was set (first location to check becomes coordinator)
+	# Verify coordinator was set (first location to attempt recovery becomes coordinator)
 	local coordinator_file="${STATE_DIR}/system_wide_failure_coordinator"
 	assert_file_exist "$coordinator_file"
 	local coordinator
 	coordinator=$(cat "$coordinator_file")
 	# Coordinator should be one of the locations
 	assert [ "$coordinator" == "TEST1" ] || [ "$coordinator" == "TEST2" ] || [ "$coordinator" == "TEST3" ]
+
+	assert_file_contains "$LOG_FILE" "designated as recovery coordinator"
+	local skip_count
+	skip_count=$(grep -c "Skipping recovery.*recovery coordinated by another location" "$LOG_FILE" || echo "0")
+	assert [ "$skip_count" -ge 1 ]
 
 	# Verify system-wide failure state was set
 	local state_file="${STATE_DIR}/system_wide_failure_state"
@@ -1189,12 +1197,23 @@ EOF
 	state_value=$(cat "$state_file")
 	assert_equal "$state_value" "1"
 
-	# Step 3: Next cycle - Failure counts should be reset (VPNs recovered in previous cycle)
-	# Clear log file to check for resolution message
+	# Step 3: Next cycle - tunnels recovered; failure counts still elevated until this cycle
+	# clears them once monitoring sees healthy state (SWF may still be true from counts).
+	# After a full healthy cycle, SWF resolves and coordinator is cleared.
 	rm -f "$LOG_FILE"
 	mkdir -p "$(dirname "$LOG_FILE")"
 
-	# Mock still healthy
+	# First healthy cycle resets failure counts
+	mock_ip_xfrm_state_multiple_peers "$peer_ips" 2000 >/dev/null
+	mock_ipsec_status 0 >/dev/null
+	add_mock_to_path
+
+	run bash "$TEST_SCRIPT" --fake
+	assert_success
+
+	# Second healthy cycle: stale counts now zero → SWF resolved, coordinator cleared
+	rm -f "$LOG_FILE"
+	mkdir -p "$(dirname "$LOG_FILE")"
 	mock_ip_xfrm_state_multiple_peers "$peer_ips" 3000 >/dev/null
 	mock_ipsec_status 0 >/dev/null
 	add_mock_to_path
@@ -1202,16 +1221,13 @@ EOF
 	run bash "$TEST_SCRIPT" --fake
 	assert_success
 
-	# Verify system-wide failure was resolved (failure counts reset in previous cycle)
 	assert_file_contains "$LOG_FILE" "System-wide failure resolved"
 
-	# Verify system-wide failure state was cleared
 	if [[ -f "$state_file" ]]; then
 		state_value=$(cat "$state_file")
 		assert_equal "$state_value" "0"
 	fi
 
-	# Verify coordinator was cleared
 	assert_file_not_exist "$coordinator_file"
 
 	remove_mock_from_path

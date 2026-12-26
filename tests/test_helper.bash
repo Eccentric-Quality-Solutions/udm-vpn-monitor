@@ -593,14 +593,40 @@ setup_dev_install() {
 	echo "$test_install"
 }
 
+# Run a command while holding the shared test crontab lock (exclusive).
+# Prevents parallel test files from racing on the user crontab.
+#
+# Arguments:
+#   $@: command and args to run under the lock
+#
+# Returns:
+#   Exit code of the command
+with_crontab_test_lock() {
+	local lock_file="${VPN_MONITOR_TEST_CRONTAB_LOCK:-/tmp/udm-vpn-monitor-test-crontab.lock}"
+	if ! command -v flock >/dev/null 2>&1; then
+		"$@"
+		return $?
+	fi
+	(
+		flock 200
+		"$@"
+	) 200>"$lock_file"
+}
+
 # Remove vpn-monitor cron entries from the current user's crontab
 #
 # Removes lines matching "vpn-monitor" and "test-vpn-monitor". Clears empty
-# crontab when nothing remains.
+# crontab when nothing remains. Serialized via with_crontab_test_lock so parallel
+# test files do not race on the shared user crontab.
 #
 # Returns:
 #   0: Always succeeds (non-fatal if crontab unavailable)
 clear_vpn_monitor_crontab() {
+	with_crontab_test_lock _clear_vpn_monitor_crontab_unlocked
+}
+
+# Internal: clear without taking the crontab test lock (caller holds lock).
+_clear_vpn_monitor_crontab_unlocked() {
 	if ! command -v crontab >/dev/null 2>&1; then
 		return 0
 	fi
@@ -2515,6 +2541,10 @@ setup_location_vpn_monitor() {
 # or stale grace behavior should remove or backdate that file after setup, or set
 # TEST_SIMULATE_FIRST_RUN=1 before calling this function.
 #
+# Also writes STATE_DIR/operating_mode as mode=running so recovery paths are exercised
+# by default. Production defaults to observe-only when the file is missing; tests that
+# cover stopped/paused/observe-only should call setup_operating_mode_fixture after this.
+#
 # Arguments:
 #   $1: State directory path (default: ${TEST_DIR})
 #   $2: Logs directory path (default: ${STATE_DIR}/logs)
@@ -2526,6 +2556,7 @@ setup_location_vpn_monitor() {
 #   - Creates directories
 #   - Exports LOGS_DIR, STATE_DIR, LOCKFILE, LOG_FILE, RESTART_COUNT_FILE (in STATE_DIR)
 #   - May create .last_run_timestamp (recent) unless TEST_SIMULATE_FIRST_RUN=1
+#   - Creates operating_mode with mode=running (unless STATE_DIR/operating_mode already exists)
 setup_test_environment() {
 	local state_dir="${1:-${TEST_DIR}}"
 	local logs_dir="${2:-${state_dir}/logs}"
@@ -2542,6 +2573,21 @@ setup_test_environment() {
 
 	if [[ "${TEST_SIMULATE_FIRST_RUN:-0}" -ne 1 ]]; then
 		touch "${state_dir}/.last_run_timestamp" 2>/dev/null || true
+	fi
+
+	# Default monitor tests to running so Tier 2/3 recovery is not suppressed by the
+	# product default of observe-only when operating_mode is absent.
+	if [[ ! -f "${state_dir}/operating_mode" ]]; then
+		if command -v setup_operating_mode_fixture >/dev/null 2>&1; then
+			setup_operating_mode_fixture "running" "0" "" "test" "$state_dir" || true
+		else
+			local _om_now
+			_om_now=$(date +%s 2>/dev/null || echo 0)
+			if ! (printf '%s\n' "mode=running" "paused_until=0" "set_at=${_om_now}" "set_by=test" >"${state_dir}/operating_mode.tmp" &&
+				mv "${state_dir}/operating_mode.tmp" "${state_dir}/operating_mode"); then
+				true
+			fi
+		fi
 	fi
 }
 

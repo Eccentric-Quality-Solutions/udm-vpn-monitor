@@ -27,7 +27,7 @@ load fixtures/vpn_at_tier
 	# Importance: Recovery actions during network partition are wasteful and could cause issues
 	# Use partition fixture to set up network partition scenario
 	setup_vpn_network_partition_fixture "${TEST_PEER_IP}" "all" \
-		'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+		'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Set up VPN down scenario: update mock_ip to also return empty for xfrm state (no SA)
 	# This simulates VPN down + network partition

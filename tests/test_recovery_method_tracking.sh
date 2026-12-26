@@ -21,7 +21,7 @@ load fixtures/vpn_at_tier
 	# Purpose: Test verifies that recovery method is stored when xfrm recovery is attempted
 	# Expected: store_recovery_method is called with "xfrm" when xfrm recovery is attempted
 	# Importance: Ensures recovery method tracking works for xfrm-based recovery
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'TIER2_THRESHOLD=3'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'TIER2_THRESHOLD=3'
 
 	# Track phase2 calls for SA deletion/re-establishment simulation
 	local phase2_call_file="${TEST_DIR}/phase2_calls"
@@ -76,7 +76,7 @@ load fixtures/vpn_at_tier
 	# Purpose: Test verifies that recovery method is stored when ipsec_reload recovery is attempted
 	# Expected: store_recovery_method is called with "ipsec_reload" when ipsec reload is attempted
 	# Importance: Ensures recovery method tracking works for ipsec reload recovery
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=0' 'TIER2_THRESHOLD=3'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'TIER2_THRESHOLD=3'
 
 	# Mock ipsec command for reload
 	mock_ipsec_reload_restart 0 0 >/dev/null
@@ -106,7 +106,7 @@ load fixtures/vpn_at_tier
 	# Purpose: Test verifies that recovery method is updated when xfrm fails and falls back to ipsec_reload
 	# Expected: Recovery method is updated from "xfrm" to "ipsec_reload" when fallback occurs
 	# Importance: Ensures fallback recovery methods are correctly tracked
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'TIER2_THRESHOLD=3'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'TIER2_THRESHOLD=3'
 
 	# Mock ip command - xfrm recovery will fail (no SAs found)
 	# Note: get_xfrm_state_for_peer may call "ip -s xfrm state" first, then fall back to "ip xfrm state"
@@ -143,7 +143,7 @@ load fixtures/vpn_at_tier
 	# Purpose: Test verifies that "VPN restored" message includes the recovery method that was used
 	# Expected: Log message contains "VPN restored" with recovery method information
 	# Importance: Provides visibility into which recovery method successfully restored the VPN
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'TIER2_THRESHOLD=3'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'TIER2_THRESHOLD=3'
 
 	# Track phase2 calls for SA deletion/re-establishment simulation
 	local phase2_call_file="${TEST_DIR}/phase2_calls"
@@ -210,7 +210,7 @@ load fixtures/vpn_at_tier
 	# Purpose: Test verifies that recovery method is cleared after being logged in restoration message
 	# Expected: Recovery method state file is deleted after VPN restoration is logged
 	# Importance: Prevents stale recovery method information from being displayed
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'TIER2_THRESHOLD=3'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'TIER2_THRESHOLD=3'
 
 	# Track phase2 calls for SA deletion/re-establishment simulation
 	local phase2_call_file="${TEST_DIR}/phase2_calls"

@@ -126,8 +126,8 @@ RATE_LIMIT_WINDOW_MINUTES=60' || fail "Fixture setup failed"
 	count=$(cat "$failure_counter")
 	assert_equal "$count" 0
 
-	# Should log recovery message
-	assert_file_contains "$LOG_FILE" "recovered"
+	# Should log recovery message (product message: "VPN restored ... after N failures")
+	assert_file_contains "$LOG_FILE" "VPN restored"
 
 	remove_mock_from_path
 }
@@ -225,7 +225,7 @@ RATE_LIMIT_WINDOW_MINUTES=60' || fail "Fixture setup failed"
 	# Purpose: Test verifies that rate limiting mechanism prevents excessive IPsec restarts when limit is reached
 	# Expected: Script detects restart limit exceeded and skips restart action, preventing system overload
 	# Importance: Rate limiting protects against restart loops that could destabilize the system
-	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=3' 'RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_NETWORK_PARTITION_CHECK=0' || fail "Fixture setup failed"
+	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=3' 'RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'ENABLE_NETWORK_PARTITION_CHECK=0' || fail "Fixture setup failed"
 
 	# Set up controllable time for testing
 	local base_time=1609459200 # Fixed timestamp for reproducible tests
@@ -381,8 +381,8 @@ RATE_LIMIT_WINDOW_MINUTES=60' || fail "Fixture setup failed"
 		count=$(cat "$failure_counter")
 		assert_equal "$count" 0
 	fi
-	# Should log recovery message
-	assert_file_contains "$LOG_FILE" "recovered"
+	# Should log recovery message (product message: "VPN restored ... after N failures")
+	assert_file_contains "$LOG_FILE" "VPN restored"
 
 	remove_mock_from_path
 }

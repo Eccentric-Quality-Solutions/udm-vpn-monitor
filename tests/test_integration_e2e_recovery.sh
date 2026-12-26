@@ -119,9 +119,8 @@ load fixtures/vpn_failing
 		count=$(cat "$failure_counter")
 		assert_equal "$count" 0
 	fi
-	# Recovery message should be logged - check for either "recovered" or "restored"
-	# (Both indicate successful recovery detection)
-	assert_file_contains "$LOG_FILE" "recover"
+	# Recovery message should be logged ("VPN restored ... after N failures")
+	assert_file_contains "$LOG_FILE" "VPN restored"
 
 	remove_mock_from_path
 }
@@ -131,7 +130,7 @@ load fixtures/vpn_failing
 	# Purpose: Test verifies that multiple peers fail and recover independently
 	# Expected: Each peer maintains independent failure counters and recovery actions
 	# Importance: Ensures multi-peer deployments handle failures independently
-	setup_test_vpn_monitor "${TEST_PEER_IP} ${TEST_PEER_IP2}" "${TEST_DIR}" 'ENABLE_RESOURCE_MONITORING=0' 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_XFRM_RECOVERY=0'
+	setup_test_vpn_monitor "${TEST_PEER_IP} ${TEST_PEER_IP2}" "${TEST_DIR}" 'ENABLE_RESOURCE_MONITORING=0' 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1'
 
 	# Mock ipsec for recovery
 	# VPN must be DOWN for recovery to trigger: status_exit=1 so ipsec status fails
@@ -203,13 +202,13 @@ load fixtures/vpn_failing
 	add_mock_to_path
 
 	# VPN fails, reaches Tier 2
-	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 	add_mock_to_path
 	run bash "$TEST_SCRIPT" --fake
 	assert_file_contains "$LOG_FILE" "Tier 2"
 
 	# Recovery action succeeds but VPN still fails on next check
-	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 	add_mock_to_path
 	run bash "$TEST_SCRIPT" --fake
 	assert_success
@@ -241,14 +240,14 @@ load fixtures/vpn_failing
 	add_mock_to_path
 
 	# VPN fails, reaches Tier 2
-	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 	add_mock_to_path
 	run bash "$TEST_SCRIPT" --fake
 	assert_success
 	assert_file_contains "$LOG_FILE" "Tier 2"
 
 	# Recovery fails, VPN still fails
-	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+	setup_vpn_down_fixture "${TEST_PEER_IP}" 2 'ENABLE_RESOURCE_MONITORING=0' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 	add_mock_to_path
 	run bash "$TEST_SCRIPT" --fake
 	assert_success
@@ -282,7 +281,7 @@ load fixtures/vpn_failing
 		'TIER3_THRESHOLD=5' \
 		'MAX_RESTARTS_PER_WINDOW=3' \
 		'RATE_LIMIT_WINDOW_MINUTES=60' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	# Mock ipsec

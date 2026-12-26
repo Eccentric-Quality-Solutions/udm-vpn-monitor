@@ -111,7 +111,7 @@ EOF
 		'TIER3_THRESHOLD=5' \
 		'MAX_RESTARTS_PER_WINDOW=10' \
 		'RATE_LIMIT_WINDOW_MINUTES=60' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -160,7 +160,7 @@ EOF
 	# Expected: When restart fails, restart timestamp IS recorded in restart_count file (recorded before execution)
 	# Importance: Documents current behavior where restart attempts are recorded before execution, even if they fail
 	# Note: This behavior means failed restart attempts count toward rate limit, which prevents retry loops
-	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=10' 'RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=10' 'RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	local restart_file="${STATE_DIR}/restart_count"
 
@@ -213,7 +213,7 @@ EOF
 		'TIER3_THRESHOLD=5' \
 		'MAX_RESTARTS_PER_WINDOW=10' \
 		'RATE_LIMIT_WINDOW_MINUTES=60' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -407,7 +407,7 @@ EOF
 		"TIER3_THRESHOLD=5" \
 		"MAX_RESTARTS_PER_WINDOW=10" \
 		"RATE_LIMIT_WINDOW_MINUTES=60" \
-		"ENABLE_XFRM_RECOVERY=0" \
+		"ENABLE_XFRM_RECOVERY=0" "ENABLE_TIER2_IPSEC_RELOAD=1" \
 		"ENABLE_NETWORK_PARTITION_CHECK=0"
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
