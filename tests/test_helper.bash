@@ -78,12 +78,6 @@ LIB_DIR="${BATS_TEST_DIRNAME}/../lib"
 #       # Add custom setup logic here
 #   }
 standard_setup() {
-	# Save original PATH before any modifications
-	# This ensures we can restore PATH in teardown even if test fails
-	# PATH may be modified by add_mock_to_path() during tests
-	ORIGINAL_PATH="${PATH}"
-	export ORIGINAL_PATH
-
 	# PATH restoration is handled by standard_teardown(), which BATS calls
 	# after every test (including failed tests). Do NOT set a trap on EXIT
 	# here — it overrides BATS's internal EXIT trap and breaks error reporting,
@@ -127,6 +121,15 @@ standard_setup() {
 	# Create temporary directory for this test using bats-file's temp_make
 	# This provides consistent temporary directory handling and better cleanup
 	TEST_DIR="$(temp_make --prefix 'vpn-monitor-')"
+
+	# Give each test a private crontab so tests never touch the real one or race
+	# on it. Must precede the ORIGINAL_PATH save: remove_mock_from_path() resets
+	# PATH to that value mid-test and must not re-expose the system crontab.
+	mock_crontab
+
+	# Save PATH before any test-specific modifications (see add_mock_to_path)
+	ORIGINAL_PATH="${PATH}"
+	export ORIGINAL_PATH
 
 	# Create mock directories
 	MOCK_DATA_DIR="${TEST_DIR}/data"
@@ -173,7 +176,6 @@ setup() {
 #   - Restores all test-related environment variables to their original values
 #   - Removes TEST_DIR and all contents using temp_del
 #   - Restores original working directory
-#   - Removes test cron entries containing "test-vpn-monitor"
 #
 # Test Isolation:
 #   This function ensures complete test isolation by restoring all environment
@@ -195,7 +197,7 @@ standard_teardown() {
 	# Always restore PATH, even if test fails
 	# This ensures PATH modifications don't persist between tests
 	if [[ -n "${ORIGINAL_PATH:-}" ]]; then
-		export PATH="$ORIGINAL_PATH"
+		export PATH="${ORIGINAL_PATH#"${TEST_DIR:-}/.mock-bin:"}"
 	fi
 
 	# Restore all test-related environment variables to their original values
@@ -264,9 +266,6 @@ standard_teardown() {
 		done
 		shopt -u nullglob
 	fi
-
-	# Clean up any test cron entries
-	clear_vpn_monitor_crontab
 }
 
 # Teardown function run after each test
@@ -279,7 +278,6 @@ standard_teardown() {
 #   - Restores all test-related environment variables to their original values
 #   - Removes TEST_DIR and all contents using temp_del
 #   - Restores original working directory
-#   - Removes test cron entries containing "test-vpn-monitor"
 #
 # Test Isolation:
 #   This function ensures complete test isolation by restoring all environment
@@ -593,40 +591,45 @@ setup_dev_install() {
 	echo "$test_install"
 }
 
-# Run a command while holding the shared test crontab lock (exclusive).
-# Prevents parallel test files from racing on the user crontab.
+# Put a file-backed crontab command first on PATH
 #
-# Arguments:
-#   $@: command and args to run under the lock
+# Supports the forms the product uses: -l, -r, - (stdin), and a file argument.
+# Entries live in ${TEST_DIR}/.mock-bin/crontab.txt and vanish with TEST_DIR.
 #
 # Returns:
-#   Exit code of the command
-with_crontab_test_lock() {
-	local lock_file="${VPN_MONITOR_TEST_CRONTAB_LOCK:-/tmp/udm-vpn-monitor-test-crontab.lock}"
-	if ! command -v flock >/dev/null 2>&1; then
-		"$@"
-		return $?
-	fi
-	(
-		flock 200
-		"$@"
-	) 200>"$lock_file"
+#   0: Success
+#
+# Side effects:
+#   Prepends ${TEST_DIR}/.mock-bin to PATH
+mock_crontab() {
+	local bin_dir="${TEST_DIR}/.mock-bin"
+	mkdir -p "$bin_dir"
+	cat >"${bin_dir}/crontab" <<'EOF'
+#!/bin/bash
+file="${BASH_SOURCE[0]}.txt"
+case "${1:--}" in
+-l)
+	[[ -f "$file" ]] || { echo "no crontab for test user" >&2; exit 1; }
+	cat "$file"
+	;;
+-r) rm -f "$file" ;;
+-) cat >"${file}.$$" && mv "${file}.$$" "$file" ;;
+-*) echo "mock crontab: unsupported option: $1" >&2; exit 1 ;;
+*) cp "$1" "$file" ;;
+esac
+EOF
+	chmod +x "${bin_dir}/crontab"
+	export PATH="${bin_dir}:${PATH}"
 }
 
 # Remove vpn-monitor cron entries from the current user's crontab
 #
 # Removes lines matching "vpn-monitor" and "test-vpn-monitor". Clears empty
-# crontab when nothing remains. Serialized via with_crontab_test_lock so parallel
-# test files do not race on the shared user crontab.
+# crontab when nothing remains. Acts on the per-test mock (see mock_crontab).
 #
 # Returns:
 #   0: Always succeeds (non-fatal if crontab unavailable)
 clear_vpn_monitor_crontab() {
-	with_crontab_test_lock _clear_vpn_monitor_crontab_unlocked
-}
-
-# Internal: clear without taking the crontab test lock (caller holds lock).
-_clear_vpn_monitor_crontab_unlocked() {
 	if ! command -v crontab >/dev/null 2>&1; then
 		return 0
 	fi
@@ -801,56 +804,19 @@ assert_cron_entry_not_exists() {
 	fi
 }
 
-# Assert exact cron line exists, or skip when crontab is unavailable
-#
-# Verifies that the crontab contains an entry matching the expected line exactly.
-# Skips (does not fail) when crontab is unavailable, permission is denied, or no
-# matching entry exists — common in CI/dev environments without crontab access.
+# Assert the crontab contains an exact line
 #
 # Arguments:
 #   $1: expected_line (string) - Exact cron line expected in crontab
-#   $2: search_pattern (string, optional) - Substring to locate the line
-#       (default: script path field from $1, i.e. sixth whitespace-delimited field)
 #
 # Returns:
 #   0: Expected cron line found
-#   1: Line found but does not match expected (fails test)
-#
-# Side effects:
-#   Skips test when crontab cannot be read or entry is missing
-assert_or_skip_cron_entry() {
+#   1: Line missing or different (fails test)
+assert_exact_cron_entry() {
 	local expected_line="$1"
-	local search_pattern="${2:-}"
-	local crontab_content cron_line
-
-	if ! command -v crontab >/dev/null 2>&1; then
-		skip "Crontab not available or permission denied (test requires crontab command and appropriate permissions to verify cron setup)"
-	fi
-
-	if ! crontab_content=$(crontab -l 2>/dev/null); then
-		skip "Crontab not available or permission denied (test requires crontab command and appropriate permissions to verify cron setup)"
-	fi
-
-	if [[ -z "$search_pattern" ]]; then
-		search_pattern=$(awk '{print $6}' <<<"$expected_line")
-	fi
-
-	if [[ -z "$search_pattern" ]]; then
-		skip "Cron entry not created (test requires root privileges or crontab permissions to verify cron entry creation)"
-	fi
-
-	cron_line=$(grep -F "$search_pattern" <<<"$crontab_content" | head -1 || true)
-	if [[ -z "$cron_line" ]]; then
-		skip "Cron entry not created (test requires root privileges or crontab permissions to verify cron entry creation)"
-	fi
-
-	if [[ "$cron_line" != "$expected_line" ]]; then
-		echo "Expected exact cron line:" >&2
-		echo "  $expected_line" >&2
-		echo "Got:" >&2
-		echo "  $cron_line" >&2
-		return 1
-	fi
+	run crontab -l
+	assert_success
+	assert_line "$expected_line"
 }
 
 # Create a test cron entry

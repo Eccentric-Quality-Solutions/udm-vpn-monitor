@@ -86,6 +86,9 @@ exec /usr/bin/ip "\$@"
 EOF
 	chmod +x "$mock_ip"
 
+	# Mock ping so LOC2's health does not depend on hosts on the real network
+	mock_ping_success >/dev/null
+
 	# Mock ipsec for recovery fallback
 	# VPN must be DOWN for recovery to trigger: status_exit=1 so ipsec status fails
 	mock_ipsec_reload_restart 0 0 1

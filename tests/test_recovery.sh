@@ -2346,6 +2346,11 @@ EOF
 		fi
 	}
 
+	# Verification also requires Phase 2 SAs; report one so only ipsec path resolution is under test
+	count_sas_for_peer() {
+		echo "1"
+	}
+
 	# Test verify_ipsec_connections_active function
 	# Should succeed because get_command_path() returns path to mock ipsec
 	run verify_ipsec_connections_active "${TEST_PEER_IP}"
