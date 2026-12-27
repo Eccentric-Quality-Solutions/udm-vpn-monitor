@@ -2,7 +2,7 @@
      change the manifest, or the atom in the library, and render again. -->
 # Adopted rules
 
-From https://github.com/davidshq/atomic-rules at commit e0b896e90fc005143a98819d05cdf44e400092bc, rendered 2026-12-26.
+From https://github.com/davidshq/atomic-rules at commit af275b42535c87b9d3d662e0d92cc3fc134fd8bc, rendered 2026-12-27.
 These rules come from the atomic-rules library and are licensed CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/). Placeholders are filled in from the
 manifest; the text is otherwise unchanged.
