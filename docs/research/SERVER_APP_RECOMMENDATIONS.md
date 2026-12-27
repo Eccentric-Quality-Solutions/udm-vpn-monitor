@@ -4,8 +4,6 @@
 
 This document describes **remaining work** for a long-lived management server application to deploy, monitor, and manage the UDM VPN Monitor across multiple UniFi Dream Machines (UDMs).
 
-The original full proposal (including features since implemented as Bash fleet scripts) is preserved in [SERVER_APP_RECOMMENDATION_ORIGINAL.md](SERVER_APP_RECOMMENDATION_ORIGINAL.md).
-
 ## Already Implemented (Bash Fleet Scripts)
 
 The repo already covers much of the operator workflow via `manage/` without a dedicated long-lived server process. Operator how-to: [MANAGEMENT_SERVER.md](../MANAGEMENT_SERVER.md). OpenSpec specs under `openspec/specs/` document several of these capabilities.
@@ -497,7 +495,6 @@ WantedBy=multi-user.target
 
 ## References
 
-- **Original full proposal**: [SERVER_APP_RECOMMENDATION_ORIGINAL.md](SERVER_APP_RECOMMENDATION_ORIGINAL.md)
 - **Fleet script docs**: [CENTRALIZE_LOGS.md](../scripts/CENTRALIZE_LOGS.md)
 - **SSH Libraries**:
   - Python: `paramiko`, `asyncssh`, `fabric`
