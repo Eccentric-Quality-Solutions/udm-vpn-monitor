@@ -521,8 +521,10 @@ extract_test_names() {
 	local test_file="$1"
 	# Extract test names from @test declarations
 	# Pattern: @test "test name" { or @test 'test name' {
-	# Handle both single and double quotes, and multi-line declarations
-	grep -E "^@test\s+[\"']" "$test_file" 2>/dev/null | sed -E "s/^@test\s+[\"']([^\"']+)[\"'].*/\1/" || true
+	# The closing quote must match the opening one, so names may contain the other
+	# quote character (e.g. "file doesn't exist"). Backslash escapes are kept as written:
+	# bats matches --filter against the raw source text, not the evaluated name.
+	sed -nE "s/^@test[[:space:]]+([\"'])(.*)\1[[:space:]]*\{.*/\2/p" "$test_file" 2>/dev/null || true
 }
 
 # Escape special regex characters in test name for bats filter
