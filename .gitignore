@@ -4,12 +4,8 @@
 cron.log
 vpn-monitor.log
 
-# State files (generated at runtime)
-failure_counter
-last_restart
-restart_count
-last_bytes
-cooldown_until
+# State files (generated at runtime; STATE_DIR default: state/)
+/state/
 vpn-monitor.lock
 .cron_checked
 
@@ -17,6 +13,7 @@ vpn-monitor.lock
 vpn-monitor.conf.local
 *.conf.local
 deploy-udms.conf
+configs/
 
 # Editor files
 *.swp
@@ -40,6 +37,10 @@ test_results_*_*.txt
 # Test coverage reports
 coverage/
 
+# Generated install packages (built by CI Releases or prepare_install_package.sh)
+/udm-vpn-monitor.zip
+/udm-vpn-monitor.tar.gz
+
 # Generated reports
 /reports/vpn-monitor-report.txt
 /reports/vpn-monitor-analysis.csv
@@ -47,5 +48,6 @@ coverage/
 /docs/code-diagrams
 /analyze/firewall-rules/
 /analyze/vpn-monitor-logs/
+/analyze/old-analysis/
 
 architecture-docs/tests/.bats/

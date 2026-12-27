@@ -23,9 +23,6 @@ INTERRUPTED=0
 # Handles SIGINT (Ctrl+C) and SIGTERM signals to gracefully terminate test execution.
 # Kills all child processes in the process group and exits with code 130 (standard for SIGINT).
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   Exits with code 130 (standard for SIGINT)
 #
@@ -57,6 +54,8 @@ trap cleanup_on_signal INT TERM
 # Script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=lib/common.sh
+source "${PROJECT_ROOT}/lib/common.sh"
 
 # Coverage settings
 COVERAGE_DIR="${PROJECT_ROOT}/coverage"
@@ -119,9 +118,6 @@ RESUME_MODE="${RESUME_MODE:-0}"
 # Displays installation instructions for bats (Bash Automated Testing System).
 # Shows platform-specific installation commands for macOS, Linux, Ubuntu/Debian, and Fedora/RHEL.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   None (outputs to stderr)
 #
@@ -149,9 +145,6 @@ show_bats_instructions() {
 # Verifies that bats (Bash Automated Testing System) is installed and available.
 # Checks bats version and warns if outdated. Shows installation instructions if not found.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: bats is installed and available
 #   1: bats is not installed (exits script)
@@ -169,7 +162,7 @@ check_bats() {
 			read -r response
 			response="${response:-yes}"
 
-			if [[ "$response" =~ ^[Yy][Ee][Ss]$ ]]; then
+			if is_affirmative_reply "$response"; then
 				echo "" >&2
 				show_bats_instructions
 			fi
@@ -198,9 +191,6 @@ check_bats() {
 # Checks if kcov is installed and available for test coverage reporting.
 # Sets COVERAGE_TOOL global variable if kcov is found.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: kcov is installed
 #   1: kcov is not installed
@@ -219,9 +209,6 @@ check_kcov() {
 # Detects the number of CPU cores available on the system.
 # Uses nproc on Linux, falls back to default of 4 if nproc is unavailable.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   Outputs number of CPU cores to stdout (default: 4)
 #
@@ -239,9 +226,6 @@ detect_cpu_cores() {
 #
 # Checks if GNU parallel or rush is available for parallel test execution.
 # Sets PARALLEL_TOOL global variable if a tool is found.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Parallel tool is available
@@ -268,9 +252,6 @@ check_parallel_tool() {
 #
 # Displays installation instructions for GNU parallel.
 # Shows platform-specific installation commands for macOS, Ubuntu/Debian, Fedora/RHEL, and from source.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   None (outputs to stderr)
@@ -304,9 +285,6 @@ show_parallel_instructions() {
 # Determines the number of parallel jobs to use based on PARALLEL_JOBS setting.
 # Supports "auto" (auto-detect CPU cores), "0" (disabled), or a specific number.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   Outputs number of parallel jobs to stdout (0, auto-detected number, or specified number)
 #
@@ -326,7 +304,7 @@ get_parallel_jobs() {
 	fi
 
 	# Validate that jobs is a positive integer if it's not "auto" or "0"
-	if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+	if ! is_positive_integer "$jobs"; then
 		echo -e "${YELLOW}Warning: Invalid PARALLEL_JOBS value '$jobs'. Using auto-detection.${NC}" >&2
 		detect_cpu_cores
 		return
@@ -340,9 +318,6 @@ get_parallel_jobs() {
 #
 # Displays installation instructions for kcov (code coverage tool).
 # Shows platform-specific installation commands for macOS, Ubuntu/Debian, Fedora/RHEL, and from source.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   None (outputs to stderr)
@@ -374,9 +349,6 @@ show_kcov_instructions() {
 # Checks if coverage tools (kcov) are available when coverage is enabled.
 # Shows installation instructions if kcov is not found and coverage is requested.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Coverage tool is available or coverage is disabled
 #   1: Coverage is enabled but tool is not available
@@ -397,7 +369,7 @@ check_coverage_tools() {
 				read -r response
 				response="${response:-no}"
 
-				if [[ "$response" =~ ^[Yy][Ee][Ss]$ ]]; then
+				if is_affirmative_reply "$response"; then
 					echo "" >&2
 					show_kcov_instructions
 				fi
@@ -417,9 +389,6 @@ check_coverage_tools() {
 #
 # Checks if optional bats helper libraries (bats-support, bats-assert, bats-file) are installed.
 # Prompts user to install if missing and in interactive mode.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   None (warnings logged but function always succeeds)
@@ -459,7 +428,7 @@ check_bats_helpers() {
 			read -r response
 			response="${response:-yes}"
 
-			if [[ "$response" =~ ^[Yy][Ee][Ss]$ ]]; then
+			if is_affirmative_reply "$response"; then
 				echo "" >&2
 				echo -e "${GREEN}Installing bats helper libraries...${NC}" >&2
 				echo "" >&2
@@ -501,9 +470,6 @@ check_bats_helpers() {
 # Slow tests (integration and high-risk tests) are excluded unless RUN_SLOW_TESTS=1.
 # Outputs filtered file list to stdout (one per line).
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   Outputs filtered test file paths to stdout (one per line)
 #
@@ -514,18 +480,16 @@ filter_test_files() {
 		local filename
 		filename=$(basename "$test_file")
 
-		# Check if this is a slow test file
-		# Slow tests are: test_integration.sh and high-risk test files (test_config.sh, test_lockfile.sh, etc.)
-		# These were split from test_high_risk.sh for better organization
+		# Check if this is a slow test file (runtime-based default exclusion, not all high-risk files).
+		# Monolith integration/high-risk files (~7–9 min each sequential) stay here.
+		# Fast high-risk files (test_errors, test_logging, test_connection; ~2 min total) run by default.
+		# Keep in sync with is_slow_test_file() in tests/verify_test_isolation.sh.
 		if [[ "$filename" == "test_integration.sh" ]] ||
 			[[ "$filename" == "test_config.sh" ]] ||
 			[[ "$filename" == "test_lockfile.sh" ]] ||
 			[[ "$filename" == "test_detection.sh" ]] ||
 			[[ "$filename" == "test_recovery.sh" ]] ||
 			[[ "$filename" == "test_state.sh" ]] ||
-			[[ "$filename" == "test_logging.sh" ]] ||
-			[[ "$filename" == "test_connection.sh" ]] ||
-			[[ "$filename" == "test_errors.sh" ]] ||
 			[[ "$filename" == "test_main.sh" ]]; then
 			# Include slow tests only if RUN_SLOW_TESTS is enabled
 			if [[ "$RUN_SLOW_TESTS" -eq 1 ]]; then
@@ -557,8 +521,10 @@ extract_test_names() {
 	local test_file="$1"
 	# Extract test names from @test declarations
 	# Pattern: @test "test name" { or @test 'test name' {
-	# Handle both single and double quotes, and multi-line declarations
-	grep -E "^@test\s+[\"']" "$test_file" 2>/dev/null | sed -E "s/^@test\s+[\"']([^\"']+)[\"'].*/\1/" || true
+	# The closing quote must match the opening one, so names may contain the other
+	# quote character (e.g. "file doesn't exist"). Backslash escapes are kept as written:
+	# bats matches --filter against the raw source text, not the evaluated name.
+	sed -nE "s/^@test[[:space:]]+([\"'])(.*)\1[[:space:]]*\{.*/\2/p" "$test_file" 2>/dev/null || true
 }
 
 # Escape special regex characters in test name for bats filter
@@ -584,9 +550,6 @@ escape_test_name_for_filter() {
 #
 # Returns the path to the checkpoint file used for resuming test execution.
 # Creates logs directory if it doesn't exist.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   Outputs checkpoint file path to stdout
@@ -622,9 +585,6 @@ save_checkpoint() {
 #
 # Loads checkpoint file and populates CHECKPOINT_PASSED associative array with passed test IDs.
 # Returns associative array of passed test IDs (via global variable CHECKPOINT_PASSED).
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   None (populates global CHECKPOINT_PASSED array)
@@ -666,9 +626,6 @@ should_skip_test() {
 #
 # Removes the checkpoint file to start a fresh test run.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   None
 #
@@ -682,9 +639,6 @@ clear_checkpoint() {
 #
 # Builds and returns array of kcov arguments for coverage reporting.
 # Returns array of kcov arguments via global variable KCOV_ARGS.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   None (populates global KCOV_ARGS array)
@@ -1155,7 +1109,9 @@ run_tests_sequential() {
 		# Run test file with timeout wrapper
 		# Capture exit code explicitly to prevent set -e from stopping execution
 		local test_result=0
-		if ! run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT"; then
+		if run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT"; then
+			test_result=0
+		else
 			test_result=$?
 		fi
 
@@ -1271,7 +1227,9 @@ run_tests_parallel() {
 
 		# Capture exit code explicitly to prevent set -e from stopping execution
 		local test_result=0
-		if ! run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT"; then
+		if run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT"; then
+			test_result=0
+		else
 			test_result=$?
 		fi
 
@@ -1355,9 +1313,6 @@ run_tests_parallel() {
 # Runs each test case individually with detailed per-test output.
 # Supports checkpoint/resume functionality and coverage reporting.
 # Results are saved to logs/test_results_TIMESTAMP.txt.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: All tests passed
@@ -1733,9 +1688,6 @@ run_tests_individual() {
 # Main test runner function. Routes to individual mode, sequential mode, or parallel mode.
 # Handles coverage reporting when enabled.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: All tests passed
 #   1: One or more tests failed (exits script)
@@ -1871,7 +1823,9 @@ run_tests_sequential_with_coverage() {
 		# Run test file with per-test timeout and coverage
 		# Capture exit code explicitly to prevent set -e from stopping execution
 		local test_result=0
-		if ! run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT" "1" "$coverage_dir" "${kcov_args[@]}"; then
+		if run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT" "1" "$coverage_dir" "${kcov_args[@]}"; then
+			test_result=0
+		else
 			test_result=$?
 		fi
 
@@ -2016,7 +1970,9 @@ run_tests_parallel_with_coverage() {
 
 		# Capture exit code explicitly to prevent set -e from stopping execution
 		local test_result=0
-		if ! run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT" "1" "$COVERAGE_DIR" "${kcov_args_array[@]}"; then
+		if run_test_file_with_timeout "$test_file" "$TEST_TIMEOUT" "1" "$COVERAGE_DIR" "${kcov_args_array[@]}"; then
+			test_result=0
+		else
 			test_result=$?
 		fi
 
@@ -2252,9 +2208,6 @@ print_test_summary() {
 # Extracts and prints coverage summary from kcov-generated reports.
 # Supports both JavaScript format (kcov v43+) and JSON format (older versions).
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   None (outputs coverage summary to stdout)
 #
@@ -2370,7 +2323,7 @@ parse_args() {
 				exit 1
 			fi
 			# Validate the value is either "auto", "0", or a positive integer
-			if [[ "$2" != "auto" ]] && [[ "$2" != "0" ]] && ! [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
+			if [[ "$2" != "auto" ]] && [[ "$2" != "0" ]] && ! is_positive_integer "$2"; then
 				echo -e "${RED}Error: --jobs must be 'auto', '0', or a positive integer${NC}" >&2
 				echo "Got: $2" >&2
 				exit 1
@@ -2420,9 +2373,6 @@ parse_args() {
 # Show help message
 #
 # Displays comprehensive help message with usage information, options, and examples.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   None (outputs help message to stdout)
@@ -2483,9 +2433,10 @@ Test Behavior:
     Tests that exceed 2 minutes (120 seconds) will be skipped automatically.
     Use --fail-fast or FAST_FAIL=1 to stop on first failure. Use --all or FAST_FAIL=0 to run all tests (default).
     
-    Slow tests (test_integration.sh and high-risk test files: test_config.sh, test_lockfile.sh,
-    test_detection.sh, test_recovery.sh, test_state.sh, test_logging.sh, test_connection.sh,
-    test_errors.sh, test_main.sh) are excluded by default.
+    Slow tests (long-running monolith files: test_integration.sh, test_config.sh,
+    test_lockfile.sh, test_detection.sh, test_recovery.sh, test_state.sh, test_main.sh)
+    are excluded by default. High-risk but fast files (test_errors.sh, test_logging.sh,
+    test_connection.sh) run in the default fast set.
     Use --slow flag or set RUN_SLOW_TESTS=1 to include them.
     
     Test timeout is set to 120 seconds (2 minutes) by default. Tests exceeding this

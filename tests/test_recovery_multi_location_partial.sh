@@ -86,6 +86,9 @@ exec /usr/bin/ip "\$@"
 EOF
 	chmod +x "$mock_ip"
 
+	# Mock ping so LOC2's health does not depend on hosts on the real network
+	mock_ping_success >/dev/null
+
 	# Mock ipsec for recovery fallback
 	# VPN must be DOWN for recovery to trigger: status_exit=1 so ipsec status fails
 	mock_ipsec_reload_restart 0 0 1
@@ -130,7 +133,7 @@ EOF
 		"TIER1_THRESHOLD=1" \
 		"TIER2_THRESHOLD=3" \
 		"TIER3_THRESHOLD=5" \
-		"ENABLE_XFRM_RECOVERY=0" \
+		"ENABLE_XFRM_RECOVERY=0" "ENABLE_TIER2_IPSEC_RELOAD=1" \
 		"ENABLE_NETWORK_PARTITION_CHECK=0"
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -214,7 +217,7 @@ EOF
 		"TIER1_THRESHOLD=1" \
 		"TIER2_THRESHOLD=3" \
 		"TIER3_THRESHOLD=5" \
-		"ENABLE_XFRM_RECOVERY=0" \
+		"ENABLE_XFRM_RECOVERY=0" "ENABLE_TIER2_IPSEC_RELOAD=1" \
 		"ENABLE_NETWORK_PARTITION_CHECK=0" \
 		"LOCKFILE_TIMEOUT=60"
 

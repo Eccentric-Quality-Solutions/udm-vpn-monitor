@@ -3,8 +3,14 @@
 # Configuration schema definition for UDM VPN Monitor
 # Defines validation rules for all configuration variables
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
+
+# Location variable regex constants (lib/constants.sh); predicates live in location_parsing.sh
+if [[ -z "${REGEX_LOCATION_EXTERNAL_VAR:-}" ]]; then
+	# shellcheck source=constants.sh
+	source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/constants.sh"
+fi
 
 # Configuration schema definition
 #
@@ -44,7 +50,7 @@
 # delimiter or implement escaping).
 #
 # Examples:
-#   ["EXTERNAL_PEER_IPS"]="required|string|non-empty"
+#   ["LOCATION_NYC_EXTERNAL"]="required|string|non-empty"
 #   ["TIER1_THRESHOLD"]="required|integer|min:1"
 #   ["TIER2_THRESHOLD"]="required|integer|min:TIER1_THRESHOLD"
 #   ["ENABLE_PING_CHECK"]="optional|integer|values:0,1|default:1"
@@ -73,8 +79,7 @@
 # pre-declared it as empty
 declare -gA CONFIG_SCHEMA=(
 	# Required configuration
-	# NOTE: Required variables have backward compatibility defaults for old config files
-	# These defaults are applied in load_config() but validation still requires them to be set
+	# NOTE: Required variables have schema defaults applied in load_config(); validation still requires them to be set
 	# Location-based configuration: LOCATION_*_EXTERNAL and LOCATION_*_INTERNAL are pattern-matched
 	# Pattern matching is handled in get_config_schema() function
 	["TIER1_THRESHOLD"]="required|integer|min:1|default:1"
@@ -88,6 +93,9 @@ declare -gA CONFIG_SCHEMA=(
 	["MAX_RESTARTS_PER_WINDOW"]="required|integer|min:1|max:20|default:20"
 	["RATE_LIMIT_WINDOW_MINUTES"]="required|integer|min:5|max:1440|default:60"
 	["MIN_RESTART_INTERVAL_SECONDS"]="required|integer|min:0|max:300|default:40"
+	# Tier 2 rate limiting (surgical cleanup / ipsec reload)
+	["MAX_TIER2_RECOVERIES_PER_WINDOW"]="optional|integer|min:1|max:60|default:30"
+	["MIN_TIER2_INTERVAL_SECONDS"]="optional|integer|min:0|max:300|default:20"
 	# Startup grace period (seconds) - wait time before first VPN check after script restart
 	# Prevents false positives when IPsec/xfrm subsystems are still initializing
 	["STARTUP_GRACE_PERIOD"]="optional|integer|min:0|max:300|default:5"
@@ -108,6 +116,9 @@ declare -gA CONFIG_SCHEMA=(
 	["COORDINATE_SYSTEM_WIDE_RECOVERY"]="optional|integer|values:0,1|default:1"
 	# xfrm-based per-connection recovery (enabled by default for UDM OS 4.3+)
 	["ENABLE_XFRM_RECOVERY"]="optional|integer|values:0,1|default:1"
+	# Tier 2 ipsec reload fallback. When 0, ipsec reload is not used at Tier 2 (xfrm-only or no recovery).
+	# xfrm recovery (if enabled) is still attempted; if it fails, no fallback to ipsec reload.
+	["ENABLE_TIER2_IPSEC_RELOAD"]="optional|integer|values:0,1|default:0"
 	# Recovery verification timeout (seconds) - maximum time to wait for recovery verification
 	["RECOVERY_VERIFY_TIMEOUT"]="optional|integer|min:10|max:300|default:30"
 	["LOCKFILE_TIMEOUT"]="optional|integer|min:60|max:3600|default:300"
@@ -153,12 +164,6 @@ declare -gA CONFIG_SCHEMA=(
 # Output:
 #   Prints schema string to stdout in format: "required|type|rules|default"
 #
-# Examples:
-#   schema=$(get_config_schema "LOCATION_NYC_EXTERNAL")
-#   # Returns: "required|string|non-empty"
-#   schema=$(get_config_schema "LOCATION_NYC_INTERNAL")
-#   # Returns: "optional|string"
-#
 # Note:
 #   Requires CONFIG_SCHEMA associative array to be defined (from this file)
 get_config_schema() {
@@ -170,13 +175,12 @@ get_config_schema() {
 		return 0
 	fi
 
-	# Check pattern matches for location-based variables
-	# Pattern restricts to valid identifier characters (A-Za-z0-9_) to match extract_location_name() validation
-	if [[ "$var_name" =~ ^LOCATION_[A-Za-z0-9_]+_EXTERNAL$ ]]; then
+	# Check pattern matches for location-based variables (REGEX_LOCATION_*; see is_location_*_var in location_parsing.sh)
+	if [[ "$var_name" =~ ${REGEX_LOCATION_EXTERNAL_VAR} ]]; then
 		# LOCATION_*_EXTERNAL pattern: required, string, non-empty
 		echo "required|string|non-empty"
 		return 0
-	elif [[ "$var_name" =~ ^LOCATION_[A-Za-z0-9_]+_INTERNAL$ ]]; then
+	elif [[ "$var_name" =~ ${REGEX_LOCATION_INTERNAL_VAR} ]]; then
 		# LOCATION_*_INTERNAL pattern: optional, string
 		echo "optional|string"
 		return 0
@@ -196,14 +200,6 @@ get_config_schema() {
 # Returns:
 #   0: Variable is required
 #   1: Variable is optional or not found in schema
-#
-# Examples:
-#   if is_config_required "EXTERNAL_PEER_IPS"; then
-#       echo "EXTERNAL_PEER_IPS is required"
-#   fi
-#
-# Note:
-#   Requires CONFIG_SCHEMA array to be defined (from this file)
 is_config_required() {
 	local var_name="$1"
 	local schema

@@ -1132,9 +1132,6 @@ RATE_LIMIT_WINDOW_MINUTES=60
 
 # Check if restart is within rate limit
 #
-# Arguments:
-#   None (uses RESTART_COUNT_FILE, MAX_RESTARTS_PER_WINDOW, and RATE_LIMIT_WINDOW_MINUTES variables)
-#
 # Returns:
 #   0: Within rate limit (restart allowed)
 #   1: Over rate limit (restart blocked)
@@ -1217,9 +1214,6 @@ SCRIPT
 RESTART_COUNT_FILE="$1"
 
 # Record a restart timestamp
-#
-# Arguments:
-#   None (uses RESTART_COUNT_FILE variable)
 #
 # Returns:
 #   0: Always succeeds
@@ -2793,9 +2787,6 @@ EOF
 	# Mock is_fake_mode to return false (normal mode)
 	# Mock function to simulate normal mode (not fake mode)
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   1: Always returns false (not in fake mode)
 	is_fake_mode() {
@@ -2830,6 +2821,76 @@ EOF
 	declare -A parse_result4
 	run parse_assignment "INVALID_LINE" 4 "parse_result4"
 	assert_failure
+}
+
+# Shared bootstrap for parse_assignment unit tests.
+# Sources logging/common/config (which pulls config_loading.sh). Then shims
+# handle_config_error so a parse failure returns 1 to the caller instead of
+# routing through handle_error_or_exit_fake_mode — that escalation path is
+# out of scope at the unit level; we only want the parser's own success/fail
+# return value.
+setup_parse_assignment_test() {
+	if [[ -f "${LIB_DIR}/config.sh" ]]; then
+		if [[ -f "${LIB_DIR}/logging.sh" ]]; then
+			# shellcheck source=/dev/null
+			source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+		fi
+		if [[ -f "${LIB_DIR}/common.sh" ]]; then
+			# shellcheck source=/dev/null
+			source "${LIB_DIR}/common.sh" 2>/dev/null || true
+		fi
+		# shellcheck source=/dev/null
+		source "${LIB_DIR}/config.sh" 2>/dev/null || true
+	fi
+	handle_config_error() { return 1; }
+}
+
+# bats test_tags=category:unit
+@test "parse_assignment allows # inside double-quoted values" {
+	# Purpose: Regression for naive %%#* stripping which broke hostnames like vpn#1.example.com.
+	# Expected: Hash inside quotes is literal; value is preserved.
+	setup_parse_assignment_test
+
+	declare -A parse_result
+	if ! parse_assignment 'LOC_EXTERNAL="vpn#1.example.com"' 1 "parse_result"; then
+		fail "parse_assignment should accept quoted value containing #"
+	fi
+	assert_equal "${parse_result[name]}" "LOC_EXTERNAL"
+	assert_equal "${parse_result[value]}" "vpn#1.example.com"
+}
+
+# bats test_tags=category:unit
+@test "parse_assignment allows trailing comment after quoted value" {
+	# Purpose: Inline comments after a closing quote remain valid.
+	setup_parse_assignment_test
+
+	declare -A parse_result
+	if ! parse_assignment 'PING_COUNT="5"  # threads' 1 "parse_result"; then
+		fail "parse_assignment should accept trailing comment after quoted value"
+	fi
+	assert_equal "${parse_result[value]}" "5"
+}
+
+# bats test_tags=category:unit
+@test "parse_assignment rejects unquoted value containing #" {
+	# Purpose: # in an unquoted token must be quoted (avoid silent truncation).
+	setup_parse_assignment_test
+
+	declare -A parse_result
+	run parse_assignment 'HOST=vpn#1.example.com' 1 "parse_result"
+	assert_failure
+}
+
+# bats test_tags=category:unit
+@test "parse_assignment accepts unquoted value with spaced comment suffix" {
+	# Purpose: KEY=value # remark remains valid for unquoted tokens.
+	setup_parse_assignment_test
+
+	declare -A parse_result
+	if ! parse_assignment 'PING_COUNT=5  # default' 1 "parse_result"; then
+		fail "parse_assignment should strip spaced trailing comment for unquoted value"
+	fi
+	assert_equal "${parse_result[value]}" "5"
 }
 
 # bats test_tags=category:unit
@@ -2892,9 +2953,6 @@ EOF
 # Sources lockfile module and its dependencies, sets up required environment
 # variables for lockfile tests.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 source_lockfile_module() {
@@ -2931,9 +2989,6 @@ source_lockfile_module() {
 
 	# Test function that will be executed after lock acquisition
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -2968,9 +3023,6 @@ source_lockfile_module() {
 
 	# Test function (should not be executed)
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -2983,8 +3035,8 @@ source_lockfile_module() {
 
 	# Should exit with code 0 (graceful exit, not error)
 	assert_success
-	# Should output warning about lockfile conflict
-	assert_output --partial "already running"
+	# Should log lockfile conflict (log_message INFO goes to log file, not stderr in non-interactive mode)
+	assert_file_contains "$LOG_FILE" "already running"
 	# Main function should not have executed
 	refute_output --partial "This should not execute"
 }
@@ -3008,9 +3060,6 @@ source_lockfile_module() {
 	touch -d "@$old_timestamp" "$LOCKFILE" 2>/dev/null || touch "$LOCKFILE"
 
 	# Test function that will be executed after lock acquisition
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   0: Always succeeds
@@ -3041,9 +3090,6 @@ source_lockfile_module() {
 	source_lockfile_module
 
 	# Test function that will be executed after lock acquisition
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   0: Always succeeds
@@ -3097,9 +3143,6 @@ source_lockfile_module() {
 
 	# Test function that exits successfully
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -3129,9 +3172,6 @@ source_lockfile_module() {
 
 	# Test function that exits with error
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   1: Always fails (for testing error handling)
 	test_main_func() {
@@ -3157,9 +3197,6 @@ source_lockfile_module() {
 	source_lockfile_module
 
 	# Test function that will be executed after lock acquisition
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   0: Always succeeds
@@ -3190,9 +3227,6 @@ source_lockfile_module() {
 
 	# Test function (should not be executed)
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -3205,8 +3239,8 @@ source_lockfile_module() {
 
 	# Should exit with code 0 (graceful exit, not error)
 	assert_success
-	# Should output warning about lockfile conflict
-	assert_output --partial "already running"
+	# Should log lockfile conflict (log_message INFO goes to log file, not stderr in non-interactive mode)
+	assert_file_contains "$LOG_FILE" "already running"
 	# Main function should not have executed
 	refute_output --partial "This should not execute"
 }
@@ -3225,9 +3259,6 @@ source_lockfile_module() {
 	touch -d "@$old_timestamp" "$LOCKFILE" 2>/dev/null || touch "$LOCKFILE"
 
 	# Test function that will be executed after lock acquisition
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   0: Always succeeds
@@ -3253,9 +3284,6 @@ source_lockfile_module() {
 	source_lockfile_module
 
 	# Test function that will be executed after lock acquisition
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   0: Always succeeds
@@ -3321,9 +3349,6 @@ source_lockfile_module() {
 
 	# Test function that will be executed after lock acquisition
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -3355,9 +3380,6 @@ source_lockfile_module() {
 
 	# Test function that exits successfully
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -3381,9 +3403,6 @@ source_lockfile_module() {
 	source_lockfile_module
 
 	# Test function that exits with error
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   1: Always fails (for testing error handling)
@@ -3413,9 +3432,6 @@ source_lockfile_module() {
 
 	# Test function that will be executed after lock acquisition
 	#
-	# Arguments:
-	#   None
-	#
 	# Returns:
 	#   0: Always succeeds
 	test_main_func() {
@@ -3440,9 +3456,6 @@ source_lockfile_module() {
 	source_lockfile_module
 
 	# Test function that will be executed after lock acquisition
-	#
-	# Arguments:
-	#   None
 	#
 	# Returns:
 	#   0: Always succeeds
@@ -3802,11 +3815,12 @@ source_lockfile_module() {
 	run check_byte_counters "TEST" "1000" "203.0.113.1" "0x87654321"
 	assert_success
 
-	# Verify byte counter baseline was reset and updated
+	# Verify byte counter baseline was reset (caller is responsible for updating to current_bytes)
+	# check_byte_counters does NOT write last_bytes - that's deferred to the caller (check_vpn_status)
 	local last_bytes
 	last_bytes=$(get_peer_state "TEST" "203.0.113.1" "last_bytes" "0")
 	# Use assert_equal for better error messages
-	assert_equal "$last_bytes" "1000"
+	assert_equal "$last_bytes" "0"
 
 	# Verify SPI was updated
 	local stored_spi
@@ -4131,8 +4145,9 @@ source_lockfile_module() {
 		source "${LIB_DIR}/recovery.sh" 2>/dev/null || true
 	fi
 
-	# Set up environment
+	# Set up environment - xfrm disabled, ipsec reload enabled (explicit)
 	ENABLE_XFRM_RECOVERY=0
+	ENABLE_TIER2_IPSEC_RELOAD=1
 	# Mock ipsec command available
 	local mock_ipsec="${TEST_DIR}/ipsec"
 	echo '#!/bin/bash' >"$mock_ipsec"
@@ -4149,6 +4164,46 @@ source_lockfile_module() {
 	assert_equal "${recovery_info[impact]}" "all-tunnels"
 	assert_equal "${recovery_info[available]}" "1"
 
+	remove_mock_from_path
+}
+
+# bats test_tags=category:unit
+@test "select_recovery_strategy returns no strategy for tier 2 when ENABLE_TIER2_IPSEC_RELOAD=0 and xfrm disabled" {
+	# Purpose: Test verifies that when ENABLE_TIER2_IPSEC_RELOAD=0 and ENABLE_XFRM_RECOVERY=0,
+	# select_recovery_strategy returns no strategy for tier 2 (ipsec reload disabled)
+	if [[ -f "${LIB_DIR}/recovery.sh" ]]; then
+		if [[ -f "${LIB_DIR}/logging.sh" ]]; then
+			# shellcheck source=/dev/null
+			source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+		fi
+		if [[ -f "${LIB_DIR}/config.sh" ]]; then
+			# shellcheck source=/dev/null
+			source "${LIB_DIR}/config.sh" 2>/dev/null || true
+		fi
+		# shellcheck source=/dev/null
+		source "${LIB_DIR}/recovery.sh" 2>/dev/null || true
+	fi
+
+	# Set up environment - both xfrm and ipsec reload disabled at tier 2
+	ENABLE_XFRM_RECOVERY=0
+	ENABLE_TIER2_IPSEC_RELOAD=0
+	# Mock ipsec command available (but we won't use it - strategy disabled)
+	local mock_ipsec="${TEST_DIR}/ipsec"
+	echo '#!/bin/bash' >"$mock_ipsec"
+	chmod +x "$mock_ipsec"
+	add_mock_to_path
+
+	# Test strategy selection - should fail (no strategy available)
+	declare -A recovery_info
+	if select_recovery_strategy "203.0.113.1" 2 "recovery_info"; then
+		echo "Expected select_recovery_strategy to fail but it succeeded"
+		exit 1
+	fi
+
+	# When no strategy available, result[strategy] is set to "unavailable"
+	assert_equal "${recovery_info[strategy]}" "unavailable"
+
+	unset ENABLE_TIER2_IPSEC_RELOAD
 	remove_mock_from_path
 }
 
@@ -4211,6 +4266,7 @@ source_lockfile_module() {
 
 	# Set up environment
 	ENABLE_XFRM_RECOVERY=1
+	ENABLE_TIER2_IPSEC_RELOAD=1
 	# Mock ipsec command available
 	local mock_ipsec="${TEST_DIR}/ipsec"
 	echo '#!/bin/bash' >"$mock_ipsec"

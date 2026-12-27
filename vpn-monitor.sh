@@ -6,7 +6,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Strict error handling: exit on error, undefined vars, pipe failures
@@ -21,7 +21,7 @@ LOCKFILE="${STATE_DIR}/vpn-monitor.lock"
 LOG_FILE="${LOGS_DIR}/vpn-monitor.log"
 
 # Script version
-SCRIPT_VERSION="0.8.1"
+SCRIPT_VERSION="0.8.3"
 
 # Source library modules
 # shellcheck source=lib/logging.sh
@@ -57,6 +57,11 @@ source "${SCRIPT_DIR}/lib/lockfile.sh" || {
 # shellcheck source=lib/resources.sh
 source "${SCRIPT_DIR}/lib/resources.sh" || {
 	echo "ERROR: Failed to source resources.sh" >&2
+	exit 2
+}
+# shellcheck source=lib/control/operating_mode.sh
+source "${SCRIPT_DIR}/lib/control/operating_mode.sh" || {
+	echo "ERROR: Failed to source lib/control/operating_mode.sh" >&2
 	exit 2
 }
 
@@ -100,8 +105,6 @@ done
 
 # Ensure state directory exists (needed before logging)
 if ! ensure_directory_exists "$STATE_DIR" "state"; then
-	# In fake mode, exit gracefully (code 0) to allow tests to verify error handling
-	# In normal mode, exit with error code to prevent incorrect operation
 	if is_fake_mode; then
 		exit "${EXIT_SUCCESS:-0}"
 	fi
@@ -110,75 +113,48 @@ fi
 
 # Ensure logs directory exists (needed before logging)
 if ! ensure_directory_exists "$LOGS_DIR" "logs"; then
-	# In fake mode, exit gracefully (code 0) to allow tests to verify error handling
-	# In normal mode, exit with error code to prevent incorrect operation
 	if is_fake_mode; then
 		exit "${EXIT_SUCCESS:-0}"
 	fi
 	exit "${EXIT_GENERAL_ERROR:-1}"
 fi
 
-# State files
-# Note: Failure counters are per-peer: ${STATE_DIR}/failure_count_<location>_<peer_ip_sanitized>
+# State files (global paths; per-peer byte/failure state uses get_peer_state_file_path in lib/state)
+# Per-peer examples: failure_count_<location>_<peer_sanitized>, last_bytes_<location>_<peer_sanitized>
 RESTART_COUNT_FILE="${STATE_DIR}/restart_count"
-# LAST_BYTES_FILE will be per-peer: ${STATE_DIR}/last_bytes_<peer_ip_sanitized>
-# COOLDOWN_UNTIL_FILE removed - cooldown functionality replaced by MIN_RESTART_INTERVAL_SECONDS
-
-# Test log file write capability early (before config loading)
+TIER2_RECOVERY_COUNT_FILE="${STATE_DIR}/tier2_recovery_count"
 #
-# This test uses the default LOG_FILE path (${LOGS_DIR}/vpn-monitor.log).
-# If LOG_FILE is later overridden in config, subsequent logs will go to the new location,
-# but this initial test message will remain in the default location. This is intentional:
-# the early test validates that the default log location is writable, which is important
-# for error handling during config loading. If config loading fails, error messages can
-# still be written to the default location.
-#
-# Note:
-#   After config loading, path recalculation (log paths and state paths) is handled
-#   automatically inside load_config(). The new log directory is created at that point.
-#   If log file write fails, we output to stderr and continue (log_message handles this gracefully)
+# Touch default LOG_FILE before load_config so the default log path is writable if config
+# load fails. After load, LOG_FILE may move; this probe and the DEBUG line below stay under
+# the pre-config default. Paths and log dirs are reconciled in load_config().
 if ! touch "$LOG_FILE" 2>/dev/null; then
 	# Log file write failed - output to stderr and continue
 	# log_message() will handle subsequent write failures gracefully
 	log_message "WARNING" "SYSTEM" "Cannot write to log file: $LOG_FILE (check permissions on directory: $(dirname "$LOG_FILE")) - continuing execution with log messages output to stderr"
 fi
 
-# Verify logging works by writing a test message (DEBUG so cron runs don't clutter the log)
-# If this fails, log_message() will handle it gracefully by outputting to stderr
+# DEBUG so scheduled runs do not generate an INFO line every execution.
 log_message "DEBUG" "SYSTEM" "Log file initialized"
 
 # Load configuration
-# Note: Path recalculation (log paths and state paths) is now handled inside load_config()
-# In fake mode, config errors are logged but don't cause exit (handle_error_or_exit_fake_mode handles this)
-# In normal mode, config errors cause exit (set -e will trigger, or handle_error_or_exit_fake_mode calls die)
 if ! load_config "$CONFIG_FILE"; then
 	# load_config failed - in fake mode this returns 1, in normal mode it exits via handle_error_or_exit_fake_mode
-	# In fake mode, we should exit gracefully (exit 0) since errors are logged but don't cause failure
 	if is_fake_mode; then
 		exit "${EXIT_SUCCESS:-0}"
 	fi
-	# In normal mode, load_config should have already exited via handle_error_or_exit_fake_mode
-	# But if we get here, exit with error code
 	exit "${EXIT_VALIDATION_ERROR:-3}"
 fi
 
 # Validate configuration early (before network partition check)
-# This ensures configuration errors are caught before other checks
-# Configuration validation includes location-based config validation
 if ! validate_config; then
-	# validate_config calls handle_error_or_exit_fake_mode which exits in normal mode
-	# or returns 1 in fake mode
-	# In fake mode, handle_error_or_exit_fake_mode logs the error and returns 1
-	# Validation errors are execution-blocking, so they should exit with error code even in fake mode
-	# to allow tests to assert failure (see fake-mode exit behavior in CODE_PATTERNS/TEST_PATTERNS)
-	# In normal mode, validate_config should have already exited via handle_error_or_exit_fake_mode
-	# But if we get here, exit with error code
+	# Normal: fatal errors never return (die in validate_config). If we are here, fake mode
+	# got return 1—exit non-zero (unlike load_config above) so tests can assert validation failure.
 	exit "${EXIT_VALIDATION_ERROR:-3}"
 fi
 
 # Update state file paths that depend on LOGS_DIR
-# Note: Failure counters are per-peer: ${STATE_DIR}/failure_count_<location>_<peer_ip_sanitized>
 RESTART_COUNT_FILE="${STATE_DIR}/restart_count"
+TIER2_RECOVERY_COUNT_FILE="${STATE_DIR}/tier2_recovery_count"
 
 # Check cron persistence
 #
@@ -186,32 +162,6 @@ RESTART_COUNT_FILE="${STATE_DIR}/restart_count"
 # This helps detect if cron jobs were removed during UniFi OS upgrades.
 # Checks root crontab for lines containing "vpn-monitor" (matches both
 # vpn-monitor.sh and vpn-monitor-wrapper.sh, since either is a valid install).
-#
-# Returns:
-#   0: Always succeeds (warnings logged but don't fail script)
-#
-# Side effects:
-#   - Logs warning if cron job not found
-#   - Suggests re-running install.sh to restore cron job
-#
-# Examples:
-#   check_cron_persistence
-#   # Logs warning if cron job missing
-#
-# Note:
-#   This check is performed once per script run (tracked via .cron_checked file)
-#   to avoid log spam on every execution.
-#   Uses crontab -l and grep to check for vpn-monitor entry (direct or wrapper).
-#   Note: The grep operation operates on command output (crontab -l), not a file,
-#   so no file_exists_and_readable() check is needed here.
-#   Requires log_message function to be available
-#
-# Arguments:
-#   None
-#
-# Returns:
-#   0: Always succeeds (warnings logged but don't fail script)
-#
 check_cron_persistence() {
 	if ! crontab -l 2>/dev/null | grep -q "vpn-monitor"; then
 		log_message "WARNING" "SYSTEM" "Cron job not found! Persistence may have been lost. Re-run install.sh to restore cron job."
@@ -229,26 +179,14 @@ check_cron_persistence() {
 #
 # Returns:
 #   0: Arguments are valid
-#   1: Invalid arguments or conflicts detected (calls die() and exits script)
 #
 # Side effects:
-#   - Exits script with error message via die() if validation fails
-#   - Logs warnings for unknown arguments and exits with error
-#
-# Examples:
-#   validate_args "$@"
-#   # Exits if conflicts detected (e.g., --help and --version together)
-#
-# Note:
-#   Requires die and log_message functions to be available
-#   Conflicting flags: --help/--version cannot be used together or with --fake
-#   File paths are checked for existence and readability/accessibility
+#   - Exits via die() (does not return) if validation fails
+#   - Logs warnings for unknown arguments before die() on unknown non-path args
 validate_args() {
 	local unknown_args=()
 
 	# Check for conflicts and unknown arguments
-	# Note: --help and --version are handled early (lines 43-64) and exit before this function is called
-	# So we only need to validate --fake and unknown arguments here
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 		--fake)
@@ -300,27 +238,15 @@ validate_args() {
 # Supported options:
 #   --fake: Enable fake mode (NO_ESCALATE=1) - runs checks but doesn't escalate tiers
 #
-# Returns:
-#   0: Always succeeds
-#
 # Side effects:
 #   - Sets NO_ESCALATE flag if --fake is provided
 #   - Logs fake mode enablement if --fake is used
-#
-# Examples:
-#   parse_args "$@"
-#   # Processes arguments, sets flags
-#
-# Note:
-#   --help and --version are handled early and exit before this function is called.
-#   Requires validate_args, log_message, and SCRIPT_VERSION to be set.
-#   Unknown arguments are handled by validate_args (warnings logged).
 parse_args() {
 	# Validate arguments first
 	validate_args "$@"
 
 	# Process arguments
-	# Note: --help and --version are handled early (lines 43-64) and exit before this function is called
+	# Note: --help and --version are handled in the early loop above and exit before this runs
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 		--fake)
@@ -338,31 +264,6 @@ parse_args() {
 	done
 }
 
-# Main execution
-#
-# Main entry point for the VPN monitor script.
-# Initializes state, validates configuration, and monitors all configured peers.
-#
-# Arguments:
-#   $@: Command-line arguments (passed to parse_args)
-#
-# Returns:
-#   0: All peers healthy or checks completed successfully
-#   1: One or more peers failed checks or configuration error
-#
-# Execution flow:
-#   1. Parse command-line arguments
-#   2. Initialize state files
-#   3. Check cooldown period (exit if in cooldown)
-#   4. Check cron persistence (once per run)
-#   5. Validate EXTERNAL_PEER_IPS configuration
-#   6. Monitor each configured peer IP (external and internal)
-#   7. Exit with appropriate status code
-#
-# Side effects:
-#   - Creates state files and directories
-#   - Writes to log file
-#   - May execute recovery actions (if not in fake mode)
 # Initialize monitor script
 #
 # Parses command-line arguments, logs script start, and initializes state.
@@ -372,23 +273,15 @@ parse_args() {
 #   $@: Command-line arguments to parse (passed to parse_args)
 #
 # Returns:
-#   0: Always succeeds (may exit script for --help/--version)
+#   0: Always returns after successful setup (--help/--version exit earlier in this script)
 #
 # Side effects:
-#   - Parses arguments via parse_args() (may exit for --help/--version)
+#   - Parses arguments via parse_args()
 #   - Logs script start message with PID
 #   - Logs fake mode status if enabled
 #   - Initializes state files via init_state()
 #   - Compacts restart count file via compact_restart_count_file()
 #   - Enables debug output if DEBUG=1
-#
-# Examples:
-#   initialize_monitor "$@"
-#   # Sets up script environment, parses args, logs start
-#
-# Note:
-#   Requires parse_args, log_message, init_state, compact_restart_count_file, NO_ESCALATE, DEBUG to be set
-#   Debug output goes to stderr (>&2)
 initialize_monitor() {
 	# Parse command-line arguments
 	parse_args "$@"
@@ -410,44 +303,26 @@ initialize_monitor() {
 	debug_log "After init_state()"
 	# Compact restart count file once per run (under main lock) to limit file growth
 	compact_restart_count_file
+	compact_tier2_recovery_count_file
 }
 
-# Validate monitor state and check cooldown
+# Validate monitor state (resources, partition flag, cron persistence)
 #
-# Validates state files for corruption, checks for network partition, and checks if script should exit due to cooldown.
-# Network partition check happens before cooldown check to ensure partition detection works even during cooldown periods.
+# Validates state files for corruption, checks system resources, optionally runs the network
+# partition probe, and records partition state for downstream recovery/monitoring (does not exit
+# on partition — recovery skips actions when partitioned). Restart spacing uses
+# MIN_RESTART_INTERVAL_SECONDS (see recovery); there is no separate cooldown_until phase here.
 # Performs cron persistence check once per run (tracked via .cron_checked file).
-# This ensures state integrity before proceeding with monitoring.
 #
 # Returns:
-#   0: State is valid, network is healthy (or partition check disabled), and not in cooldown (continues execution)
-#   Exits script with code 0 if network is partitioned or in cooldown
+#   0: Always returns (may exit 0 early only if resources are constrained — see check_system_resources)
 #
 # Side effects:
-#   - May exit script if network is partitioned (logs message, exits with code 0)
-#   - May exit script if in cooldown (logs message, exits with code 0)
+#   - May exit 0 if system resources are constrained (throttle path)
 #   - Updates network partition state file if partition status changed
 #   - Logs warnings about state file issues (but doesn't fail)
 #   - Checks cron persistence once per run (creates .cron_checked file)
 #   - Enables debug output if DEBUG=1
-#
-# Examples:
-#   validate_monitor_state
-#   # Validates state, checks partition, checks cooldown, may exit if partitioned or in cooldown
-#
-# Note:
-#   Requires validate_state, check_cron_persistence, check_network_partition,
-#   get_network_partition_state, set_network_partition_state, log_message, STATE_DIR, DEBUG to be set
-#   Cron check is performed once per run to avoid log spam
-#   Network partition check runs before cooldown check to ensure partition detection works during cooldown
-#
-# Arguments:
-#   None
-#
-# Returns:
-#   0: State is valid, network is healthy (or partition check disabled), and not in cooldown (continues execution)
-#   Exits script with code 0 if network is partitioned or in cooldown
-#
 validate_monitor_state() {
 	# Validate state files (check for corruption)
 	if ! validate_state; then
@@ -456,7 +331,6 @@ validate_monitor_state() {
 
 	# Check system resources (CPU, RAM, disk space)
 	# This check happens early to throttle execution if resources are constrained
-	# Resource monitoring may exit early if resources are severely constrained
 	if ! check_system_resources "$STATE_DIR"; then
 		log_message "ERROR" "SYSTEM" "Script exiting: system resources constrained"
 		exit "${EXIT_SUCCESS:-0}"
@@ -464,16 +338,15 @@ validate_monitor_state() {
 	# Log summary if hour has elapsed (tracks statistics for CPU, RAM, and disk checks)
 	log_resource_monitoring_summary_if_due
 
-	# Check for network partition before cooldown check
-	# Partition check should happen first because if network is partitioned,
-	# we should skip VPN checks regardless of cooldown status
+	# Network partition check (sets state for downstream code; does not exit here)
+	# If partitioned, monitor/recovery paths should skip VPN work until connectivity returns
 	if [[ "${ENABLE_NETWORK_PARTITION_CHECK:-1}" -eq 1 ]]; then
 		local dns_server="${NETWORK_PARTITION_DNS_SERVER:-8.8.8.8}"
 		local dns_hostname="${NETWORK_PARTITION_DNS_HOSTNAME:-google.com}"
 		local dns_timeout="${NETWORK_PARTITION_DNS_TIMEOUT:-2}"
 		local interfaces="${NETWORK_PARTITION_INTERFACES:-br0,eth0}"
 
-		# Get current partition state once (DRY principle)
+		# Get current partition state once
 		local prev_partition_state
 		prev_partition_state=$(get_network_partition_state)
 
@@ -494,8 +367,6 @@ validate_monitor_state() {
 		log_network_partition_summary_if_due
 	fi
 
-	# Cooldown removed - rate limiting now handles restart spacing via MIN_RESTART_INTERVAL_SECONDS
-
 	# Check cron persistence (first run only, to avoid log spam)
 	if [[ ! -f "${STATE_DIR}/.cron_checked" ]]; then
 		debug_log "Checking cron persistence"
@@ -507,55 +378,129 @@ validate_monitor_state() {
 	fi
 }
 
+# Location scan offset state file path
+#
+# Returns:
+#   0: Always succeeds
+#
+# Output:
+#   Prints ${STATE_DIR}/location_scan_offset
+get_location_scan_offset_file() {
+	echo "${STATE_DIR}/location_scan_offset"
+}
+
+# Read location scan offset for round-robin start (defaults to 0)
+#
+# Returns:
+#   0: Always succeeds
+#
+# Output:
+#   Prints non-negative integer offset
+get_location_scan_offset() {
+	read_counter_file "$(get_location_scan_offset_file)"
+}
+
+# Persist location scan offset for the next monitor run
+#
+# Arguments:
+#   $1: offset (non-negative integer)
+#
+# Returns:
+#   0: Write succeeded
+#   1: Write failed
+set_location_scan_offset() {
+	local offset="$1"
+	local offset_file
+	offset_file=$(get_location_scan_offset_file)
+	if ! atomic_write_file "$offset_file" "$offset"; then
+		log_message "WARNING" "SYSTEM" "Failed to write location scan offset: $offset_file"
+		return 1
+	fi
+	return 0
+}
+
+# Build sorted location names rotated by scan offset (round-robin fairness)
+#
+# Sorts location names, rotates so index "offset % N" is first, advances offset
+# for the next run immediately (so incomplete runs still rotate fairness).
+# Populates the named array with the rotated order.
+#
+# Arguments:
+#   $1: name of caller array to populate (nameref)
+#
+# Returns:
+#   0: Success (array populated; may be empty if LOCATIONS empty)
+#   1: LOCATIONS empty
+build_rotated_location_order() {
+	local -n _rotated_out="$1"
+	_rotated_out=()
+
+	if [[ ${#LOCATIONS[@]} -eq 0 ]]; then
+		return 1
+	fi
+
+	local sorted_names=()
+	local loc_name
+	while IFS= read -r loc_name; do
+		[[ -n "$loc_name" ]] && sorted_names+=("$loc_name")
+	done < <(printf '%s\n' "${!LOCATIONS[@]}" | LC_ALL=C sort)
+
+	local count=${#sorted_names[@]}
+	if [[ $count -eq 0 ]]; then
+		return 1
+	fi
+
+	local offset
+	offset=$(get_location_scan_offset)
+	offset=$((offset % count))
+
+	local i
+	for ((i = 0; i < count; i++)); do
+		_rotated_out+=("${sorted_names[$(((offset + i) % count))]}")
+	done
+
+	# Advance at start so the next run starts one slot later even if this run is cut short
+	set_location_scan_offset $(((offset + 1) % count)) || true
+	return 0
+}
+
 # Process all locations
 #
 # Iterates through configured locations and monitors each one.
-# Configuration is validated earlier in main() before network partition check.
-# Network partition check is performed earlier in validate_monitor_state() before this function is called.
-# Skips invalid locations with a warning.
 # Uses location external IP for xfrm state checks and location internal IPs for ping checks.
+# Location order is sorted then rotated by location_scan_offset so slow/incomplete runs
+# do not starve later locations across cycles.
 #
 # Returns:
 #   0: All locations are healthy (all monitor_location calls succeeded)
 #   1: One or more locations have issues (at least one monitor_location call failed)
 #
 # Side effects:
-#   - Uses LOCATIONS array populated by validate_config() (called earlier)
+#   - Uses LOCATIONS array populated by validate_config()
+#   - Advances ${STATE_DIR}/location_scan_offset at start of processing
 #   - Calls monitor_location() for each location
 #   - Logs warnings for invalid locations (skips them)
 #   - Enables debug output if DEBUG=1
-#
-# Examples:
-#   if ! process_locations; then
-#       echo "Some locations have issues"
-#   fi
-#
-# Note:
-#   Requires LOCATIONS array to be populated (via validate_config() called earlier)
-#   Requires monitor_location, log_message, DEBUG to be set
-#   Network partition check is performed in validate_monitor_state() before this function is called
-#
-# Arguments:
-#   None
-#
-# Returns:
-#   0: All locations are healthy (all monitor_location calls succeeded)
-#   1: One or more locations have issues (at least one monitor_location call failed)
-#
 process_locations() {
 	local all_ok=0
 
-	# Configuration is already validated early in main() before network partition check
-	# parse_location_config() was called by validate_config(), so LOCATIONS array should be populated
-	# Defensive check: verify LOCATIONS is populated (should never be empty if validation succeeded)
+	# Defensive check: verify LOCATIONS is populated
 	if [[ ${#LOCATIONS[@]} -eq 0 ]]; then
 		handle_error_or_exit_fake_mode "SYSTEM" "No locations configured" "${EXIT_VALIDATION_ERROR:-3}"
 		return 1
 	fi
 
-	# Log found locations
+	# Sorted + rotated order shared by logging, SWF prep, and monitoring
+	local scan_order=()
+	if ! build_rotated_location_order scan_order; then
+		handle_error_or_exit_fake_mode "SYSTEM" "No locations configured" "${EXIT_VALIDATION_ERROR:-3}"
+		return 1
+	fi
+
+	# Log found locations in this run's scan order (first entry is checked first)
 	local location_list=""
-	for loc in "${!LOCATIONS[@]}"; do
+	local loc
+	for loc in "${scan_order[@]}"; do
 		if [[ -n "$location_list" ]]; then
 			location_list="${location_list}, "
 		fi
@@ -572,7 +517,7 @@ process_locations() {
 			location_list="${location_list}${loc} (${external_ip})"
 		fi
 	done
-	log_message "INFO" "SYSTEM" "Found ${#LOCATIONS[@]} location(s): $location_list"
+	log_message "INFO" "SYSTEM" "Found ${#scan_order[@]} location(s): $location_list"
 
 	# DESIGN DECISION: System-wide failure detection uses failure counts from the previous cycle
 	# rather than checking VPN status in the current cycle. This is an intentional trade-off:
@@ -586,17 +531,11 @@ process_locations() {
 	#   - If a VPN recovers naturally between cycles, it may still be counted as "failing" for one cycle
 	#   - This can cause unnecessary recovery coordination, but this is safer than missing failures
 	#   - The impact is minimal: one location (coordinator) still attempts recovery, others just skip
-	#
-	# Alternative (not implemented):
-	#   - Check VPN status before system-wide detection for immediate accuracy
-	#   - Cost: Performance hit (double-checking), more complex code
-	#   - Benefit: Slightly more accurate (one cycle earlier), but benefit is minimal
-	#
+
 	# Step 1: Check existing failure counts from previous cycle
-	# This allows us to detect system-wide failures before attempting recovery
-	# Uses existing state (failure counts) rather than re-checking VPNs, avoiding double work
 	declare -A location_failure_status
-	for location_name in "${!LOCATIONS[@]}"; do
+	local location_name
+	for location_name in "${scan_order[@]}"; do
 		# Get external IP for this location
 		local external_peer_ip
 		if ! external_peer_ip=$(get_location_external_ip "$location_name"); then
@@ -608,7 +547,6 @@ process_locations() {
 
 		# Check existing failure count from previous cycle
 		# If failure count > 0, location was failing in the previous cycle
-		# This is more efficient than re-checking VPNs and still provides immediate detection
 		local failure_count
 		failure_count=$(get_failure_count "$location_name" "$external_peer_ip")
 		if [[ "$failure_count" -gt 0 ]]; then
@@ -626,7 +564,7 @@ process_locations() {
 	# Both arrays use location names as keys
 	declare -A location_names_for_detection
 	declare -A failure_statuses_for_detection
-	for loc in "${!LOCATIONS[@]}"; do
+	for loc in "${scan_order[@]}"; do
 		# location_names_for_detection: key = location name, value = 1 (just a marker)
 		location_names_for_detection["$loc"]=1
 		# failure_statuses_for_detection: key = location name, value = failure status (0 or 1)
@@ -661,7 +599,7 @@ process_locations() {
 	# Step 3: Process each location with recovery coordination
 	# monitor_location() will check should_location_attempt_recovery() internally
 	# to coordinate recovery during system-wide failures
-	for location_name in "${!LOCATIONS[@]}"; do
+	for location_name in "${scan_order[@]}"; do
 		# Get external IP for this location (resolved from DNS if needed)
 		local external_peer_ip
 		if ! external_peer_ip=$(get_location_external_ip_resolved "$location_name"); then
@@ -691,8 +629,8 @@ process_locations() {
 #
 # Execution flow:
 #   1. Initializes the monitor (parse args, log start, init state)
-#   2. Validates state, checks network partition, and checks cooldown (may exit if partitioned or in cooldown)
-#   3. Processes all peer IPs (monitors each configured peer)
+#   2. Validates state, resources, and network partition probe (may exit 0 if resources constrained)
+#   3. Applies startup grace period when first/stale run is detected, then processes all locations/peers
 #   4. Logs completion status and exits with appropriate status code
 #
 # Arguments:
@@ -707,30 +645,25 @@ process_locations() {
 #   - Writes to log file
 #   - May execute recovery actions (if not in fake mode)
 #   - Exits script with status code (0 = success, 1 = warnings/errors)
-#
-# Examples:
-#   main "$@"
-#   # Runs complete monitoring process
-#
-# Note:
-#   Requires initialize_monitor, validate_monitor_state, process_locations,
-#   log_message to be set
-#   Called by acquire_lockfile to ensure single instance execution
 main() {
 	# Initialize monitor script
 	initialize_monitor "$@"
 
-	# Validate state and check cooldown (may exit if in cooldown)
+	# Honor operating mode (stop/pause early exit; observe-only sets NO_ESCALATE)
+	if ! check_operating_mode; then
+		exit "${EXIT_SUCCESS:-0}"
+	fi
+
+	# Validate state, resources, partition probe (may exit 0 if resources constrained)
 	validate_monitor_state
 
 	# Apply startup grace period if this is first run after restart
 	# This prevents false positives when IPsec/xfrm subsystems are still initializing
-	# Check if this is a fresh start (no state file indicating recent run)
+	#
 	# We consider it a "fresh start" if:
 	#   1. The timestamp file doesn't exist (first run ever, or state directory was cleared)
 	#   2. The timestamp file is older than 5 minutes (likely system restart or script hasn't run in a while)
-	#      Note: 5-minute threshold assumes cron runs at least every minute. If file is older than 5 minutes,
-	#      it indicates the script hasn't run recently (likely due to system restart or cron being disabled)
+	#      Note: matches find -mmin -5 below; assumes cron runs often enough that a fresh mtime means recent runs
 	local last_run_timestamp_file="${STATE_DIR}/.last_run_timestamp"
 	local apply_grace_period=0
 	local grace_period="${STARTUP_GRACE_PERIOD:-5}"
@@ -740,13 +673,12 @@ main() {
 		apply_grace_period=1
 	elif [[ "$grace_period" -gt 0 ]]; then
 		# File exists - check if it's recent (within last 5 minutes)
-		# If file is older than 5 minutes, likely a system restart or script hasn't run in a while
-		# Use find to check file age (more portable than stat)
+		# Use find to check file age (more portable than stat).
+		# Capture stdout only; stderr is discarded so error messages are not treated as result.
 		local find_result
 		local find_exit_code
-		find_result=$(find "$last_run_timestamp_file" -mmin -5 2>&1)
+		find_result=$(find "$last_run_timestamp_file" -mmin -5 2>/dev/null)
 		find_exit_code=$?
-		# Debug logging for test investigation (can be removed after test is fixed)
 		if [[ "${DEBUG:-0}" -eq 1 ]]; then
 			log_message "DEBUG" "SYSTEM" "Grace period check: file=$last_run_timestamp_file, find_result='$find_result', find_exit=$find_exit_code"
 		fi

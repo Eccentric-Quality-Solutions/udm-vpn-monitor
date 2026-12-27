@@ -6,7 +6,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Strict error handling: exit on error, undefined vars, pipe failures
@@ -22,7 +22,7 @@ PIDFILE="${STATE_DIR}/vpn-keepalive.pid"
 LOG_FILE="${LOGS_DIR}/vpn-keepalive.log"
 
 # Script version
-SCRIPT_VERSION="0.8.1"
+SCRIPT_VERSION="0.8.3"
 
 # Source library modules
 # shellcheck source=lib/logging.sh
@@ -111,9 +111,6 @@ fi
 #
 # Checks if the VPN keepalive daemon is currently running by verifying PID file and process.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Daemon is running
 #   1: Daemon is not running (PID file doesn't exist, is unreadable, or process is not running)
@@ -149,9 +146,6 @@ is_running() {
 #
 # Starts the VPN keepalive daemon in the background.
 # Validates configuration and ensures at least one location is configured before starting.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Daemon started successfully
@@ -194,6 +188,14 @@ start_daemon() {
 	# Start daemon in background and capture PID
 	# For systemd Type=forking: parent must write PID file and exit immediately
 	(
+		# Validate error log is writable before disabling strict mode or redirecting.
+		# If the error log is unwritable, stderr would be lost silently after exec.
+		error_log="${LOGS_DIR}/vpn-keepalive-errors.log"
+		if ! { touch "$error_log" 2>/dev/null && test -w "$error_log"; }; then
+			log_message "ERROR" "SYSTEM" "Cannot write to daemon error log: $error_log (check permissions) - daemon will not start"
+			exit 1
+		fi
+
 		# Disable strict error handling in daemon (errors should not kill daemon)
 		set +e
 		set +u
@@ -205,10 +207,10 @@ start_daemon() {
 
 		# Detach from terminal: discard stdout; redirect stderr to error log so uncaught
 		# errors (e.g. command failures, write failures) are not silently lost
-		exec >/dev/null 2>>"${LOGS_DIR}/vpn-keepalive-errors.log"
+		exec >/dev/null 2>>"$error_log"
 
-		# Set up cleanup trap
-		trap 'rm -f "$PIDFILE"; exit 0' EXIT INT TERM
+		# Set up cleanup trap (do not touch PIDFILE - parent is sole owner per systemd Type=forking)
+		trap 'exit 0' EXIT INT TERM
 
 		# Keepalive interval (default: 30 seconds)
 		local keepalive_interval="${KEEPALIVE_INTERVAL:-30}"
@@ -227,9 +229,6 @@ start_daemon() {
 		#
 		# Parses location-based configuration and populates local locations array.
 		# Clears and repopulates locations array from global LOCATIONS array.
-		#
-		# Arguments:
-		#   None
 		#
 		# Returns:
 		#   None (populates local locations array)
@@ -260,9 +259,6 @@ start_daemon() {
 		# Note: We call load_config directly (not in subshell) so variables persist.
 		# With set +e, most errors won't kill the daemon. If config is so broken that
 		# load_config calls exit/die, the daemon will restart via systemd (Restart=on-failure).
-		#
-		# Arguments:
-		#   None
 		#
 		# Returns:
 		#   None
@@ -326,12 +322,10 @@ start_daemon() {
 			local local_udm_ip
 			local_udm_ip=$(get_local_ip_for_ping 2>/dev/null || echo "")
 
-			# If LOCAL_UDM_IP is configured and we have locations with internal IPs, ensure route exists on br0
-			# This matches the behavior of vpn-monitor.sh ping checks
+			# If LOCAL_UDM_IP is set and we have locations, ensure ping source on default LAN (matches vpn-monitor.sh)
 			if [[ -n "$local_udm_ip" ]] && [[ ${#locations[@]} -gt 0 ]]; then
-				# Check if route exists, add if needed (errors ignored to prevent daemon exit)
-				if ! check_route_exists "$local_udm_ip" 2>/dev/null; then
-					add_route_if_needed "$local_udm_ip" >/dev/null 2>&1 || true
+				if ! check_local_ip_on_default_lan "$local_udm_ip" 2>/dev/null; then
+					add_local_ip_to_default_lan_if_needed "$local_udm_ip" >/dev/null 2>&1 || true
 				fi
 			fi
 
@@ -476,9 +470,6 @@ start_daemon() {
 # Stops the VPN keepalive daemon gracefully by sending TERM signal.
 # Force kills if daemon doesn't exit within 10 seconds.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Daemon stopped successfully
 #   1: Failed to stop daemon (exits script)
@@ -543,9 +534,6 @@ stop_daemon() {
 # Check daemon status
 #
 # Checks and displays the current status of the VPN keepalive daemon.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Daemon is running

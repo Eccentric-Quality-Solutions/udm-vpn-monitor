@@ -16,9 +16,6 @@ KEEPALIVE_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-keepalive.sh"
 # BATS teardown function that runs after each test case to clean up resources.
 # This extends the standard teardown with keepalive-specific cleanup.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -27,12 +24,11 @@ KEEPALIVE_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-keepalive.sh"
 #   calling standard_teardown() to restore the test environment. This ensures
 #   complete isolation between tests.
 teardown() {
-	# Clean up any running daemon processes
+	# Clean up any running daemon processes for this test only (no global pkill:
+	# under parallel --jobs, a global pattern kill would abort other test files).
 	cleanup_keepalive_daemon
 	# Remove mock from path
 	remove_mock_from_path 2>/dev/null || true
-	# Kill any remaining vpn-keepalive processes
-	pkill -9 -f "vpn-keepalive.sh" 2>/dev/null || true
 	# Call standard teardown to restore environment and clean up test directory
 	standard_teardown
 }
@@ -51,40 +47,15 @@ setup_keepalive_test() {
 	local config_file="${MOCK_INSTALL_DIR}/vpn-monitor.conf"
 	local lib_dir="${MOCK_INSTALL_DIR}/lib"
 	local logs_dir="${MOCK_INSTALL_DIR}/logs"
+	local project_lib="${BATS_TEST_DIRNAME}/../lib"
 
-	# Create directories
-	mkdir -p "$lib_dir" "$logs_dir"
+	# Create directories (logs + state for pid/log paths)
+	mkdir -p "$logs_dir" "${MOCK_INSTALL_DIR}/state"
 
-	# Copy required library files
-	if [[ -f "${BATS_TEST_DIRNAME}/../lib/logging.sh" ]]; then
-		cp "${BATS_TEST_DIRNAME}/../lib/logging.sh" "${lib_dir}/logging.sh"
-	fi
-	if [[ -f "${BATS_TEST_DIRNAME}/../lib/config.sh" ]]; then
-		cp "${BATS_TEST_DIRNAME}/../lib/config.sh" "${lib_dir}/config.sh"
-	fi
-	if [[ -f "${BATS_TEST_DIRNAME}/../lib/config_schema.sh" ]]; then
-		cp "${BATS_TEST_DIRNAME}/../lib/config_schema.sh" "${lib_dir}/config_schema.sh"
-	fi
-	if [[ -f "${BATS_TEST_DIRNAME}/../lib/common.sh" ]]; then
-		cp "${BATS_TEST_DIRNAME}/../lib/common.sh" "${lib_dir}/common.sh"
-	fi
-	if [[ -f "${BATS_TEST_DIRNAME}/../lib/detection.sh" ]]; then
-		cp "${BATS_TEST_DIRNAME}/../lib/detection.sh" "${lib_dir}/detection.sh"
-	fi
-
-	# Copy config subdirectory files (required by config.sh)
-	local config_subdir="${lib_dir}/config"
-	mkdir -p "${config_subdir}"
-	if [[ -d "${BATS_TEST_DIRNAME}/../lib/config" ]]; then
-		cp -r "${BATS_TEST_DIRNAME}/../lib/config/"* "${config_subdir}/" 2>/dev/null || true
-	fi
-
-	# Copy detection subdirectory files (required by detection.sh)
-	local detection_subdir="${lib_dir}/detection"
-	mkdir -p "${detection_subdir}"
-	if [[ -d "${BATS_TEST_DIRNAME}/../lib/detection" ]]; then
-		cp -r "${BATS_TEST_DIRNAME}/../lib/detection/"* "${detection_subdir}/" 2>/dev/null || true
-	fi
+	# Full lib tree: common.sh sources constants.sh; config/detection pull submodules.
+	# Partial copies break when transitive deps are missing (e.g. constants.sh).
+	rm -rf "$lib_dir"
+	cp -a "$project_lib" "$lib_dir"
 
 	# Create config file with location-based format
 	create_test_config "$config_file" \
@@ -107,9 +78,6 @@ setup_keepalive_test() {
 #
 # Stops and removes PID file if daemon is running.
 # Also kills any child processes to ensure complete cleanup.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -136,8 +104,8 @@ cleanup_keepalive_daemon() {
 		fi
 		rm -f "$pidfile"
 	fi
-	# Also kill any remaining vpn-keepalive processes that might have escaped
-	pkill -f "vpn-keepalive.sh" 2>/dev/null || true
+	# Do not pkill -f vpn-keepalive.sh: parallel suite runs multiple files and
+	# a global pattern kill would terminate unrelated tests' daemons.
 }
 
 # bats test_tags=category:unit
@@ -172,7 +140,7 @@ cleanup_keepalive_daemon() {
 
 	assert_success
 	assert_output --partial "UDM VPN Keepalive"
-	assert_output --partial "0.8.0"
+	assert_output --partial "0.8.3"
 }
 
 # bats test_tags=category:unit

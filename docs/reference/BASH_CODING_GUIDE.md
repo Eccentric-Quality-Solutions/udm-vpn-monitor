@@ -1,6 +1,6 @@
 # Bash Coding Guide
 
-**Date:** 2026-01-19  
+**Date:** 2026-06-28  
 **Purpose:** Project-specific guide to coding in Bash for the UDM VPN Monitor codebase
 
 ## Purpose and Scope
@@ -19,9 +19,10 @@ This guide focuses on:
 - A complete guide to all Bash features
 
 **For exhaustive Bash documentation**, see the [References](#references) section, which includes:
-- GNU Bash Manual
-- Bash Guide
-- Advanced Bash Scripting Guide
+- [GNU Bash Manual](https://www.gnu.org/software/bash/manual/) (authoritative)
+- [Chet Ramey's official Bash FAQ](https://tiswww.case.edu/php/chet/bash/FAQ.html) (authoritative)
+- [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html) (widely adopted style reference)
+- [Greg's Bash Guide](https://mywiki.wooledge.org/BashGuide) and [Bash Pitfalls](https://mywiki.wooledge.org/BashPitfalls) (community-maintained; verify against the manual when in doubt)
 
 **This guide complements existing documentation:**
 - `CODE_PATTERNS.md` - Detailed project-specific patterns and codebase examples
@@ -119,9 +120,11 @@ set -euo pipefail
 ```
 
 **What each option does:**
-- `set -e` (errexit): Exit immediately if a command exits with a non-zero status
+- `set -e` (errexit): Exit immediately if a command exits with a non-zero status (with many exceptions; see pitfalls below)
 - `set -u` (nounset): Treat unset variables as an error and exit immediately
-- `set -o pipefail`: Pipeline returns the exit status of the last command to exit with a non-zero status
+- `set -o pipefail`: Pipeline returns the exit status of the **rightmost command that exits non-zero**, or zero if every command succeeded (without `pipefail`, only the rightmost command's status is used regardless of earlier failures)
+
+**Caveats:** Errexit rules are complex and context-dependent. [BashFAQ/105](https://mywiki.wooledge.org/BashFAQ/105) documents cases where `-e` does not behave intuitively. This project still enables strict mode in main scripts, but library code must not rely on `-e` implicitly — handle failures explicitly. Global `pipefail` can make early-exiting pipeline stages (e.g. `grep -q`) report failure via `SIGPIPE`; see Pitfall 3 below.
 
 **Example:**
 ```bash
@@ -131,7 +134,7 @@ set -euo pipefail
 
 **Important Notes:**
 - **Main scripts**: Always use `set -euo pipefail`
-- **Library modules**: Handle errors explicitly rather than relying on `set -e` (modules may be sourced by scripts with different error handling)
+- **Library modules**: Use a `.sh` extension and do not mark them executable ([Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html)); handle errors explicitly rather than relying on `set -e`
 - **When commands are expected to fail**: Prefer using `if ! command` or `command || true` instead of temporarily disabling strict mode:
   ```bash
   # ✅ GOOD: Use if ! command pattern
@@ -176,51 +179,69 @@ process_item() {
 
 **Important:** `set -e` doesn't work in all contexts. Understanding these limitations helps avoid unexpected behavior.
 
-**Pitfall 1: `set -e` is disabled in certain contexts**
+**Pitfall 1: `set -e` is disabled in some contexts, silently ignored in others**
 
-`set -e` is automatically disabled in:
-- `if` statements (the condition itself)
-- `while` loops (the condition itself)
-- Command substitutions `$()` (unless the command substitution is in a context where `set -e` applies)
+Errexit is **disabled** for commands in `if`/`while`/`until` tests, `&&`/`||` lists (except the last command), and negated commands (`!`). That is why `if grep -q pattern file; then` is safe even when grep returns 1.
+
+Errexit is **cleared inside command-substitution subshells** (in non-POSIX bash mode). That has two consequences:
+
+1. **Inside `$(...)`, a failing command does not stop later commands** — the subshell keeps going, which can produce empty or stale output (the "realdir" bug).
+2. **The subshell's exit status is still the last command's status**, and a failing assignment `var=$(...)` **can** trigger errexit in the parent when that status is non-zero (unless the assignment is in an `if`/`while`/`||`/`&&` exception context).
+
+Bash 4.4+ can propagate errexit into substitution subshells with `shopt -s inherit_errexit`; this project does not enable it by default.
 
 ```bash
 set -e
 
-# ⚠️ PROBLEMATIC: Command substitution failure can cause script exit
-result=$(check_condition)  # Script exits if check_condition returns non-zero
-# This line never executes if check_condition fails
+# ⚠️ PROBLEM A: Last command fails — parent exits (unless in if/||/etc.)
+output=$(grep -F "pattern" "$file")  # grep exit 1 → script exits
 
-# ✅ GOOD: Use || true to handle expected failures in command substitution
-result=$(check_condition 2>/dev/null || true)
-if [[ -z "$result" ]]; then
+# ⚠️ PROBLEM B: Failure is not last — parent continues with wrong data
+result=$(cd /no/such/path 2>/dev/null; pwd)  # cd fails, pwd still runs; result is wrong cwd
+
+# ✅ GOOD: Check exit status explicitly when the result matters
+if ! result=$(check_condition 2>&1); then
     handle_error
 fi
+
+# ✅ GOOD: Use if/grep directly when "not found" is a normal branch
+if grep -q "pattern" "$file"; then
+    echo "Found"
+fi
+
+# ✅ GOOD: Ignore failure only when empty output is acceptable
+output=$(grep -F "pattern" "$file" 2>/dev/null || true)
 ```
 
-**Pitfall 2: Functions or commands that return non-zero intentionally**
+**Pitfall 2: `local var=$(cmd)` masks failures; plain assignment does not**
 
-Functions or commands that return non-zero for valid reasons (e.g., "not found" is a valid result) can cause unexpected script termination:
+When `set -e` is enabled, combining `local` with command substitution discards the inner command's exit status:
 
 ```bash
 set -e
 
-# ❌ BAD: Script exits if grep finds nothing (even though that's a valid result)
-output=$(grep "pattern" "$file")  # Script exits if pattern not found
-if item_exists; then  # Script exits if item doesn't exist
-    echo "Found"
-fi
+# ❌ BAD: cd failure does not trigger errexit (local returns 0)
+f() { local dir=$(cd /no/such/path && pwd); }
 
-# ✅ GOOD: Use || true when failure is acceptable
-output=$(grep "pattern" "$file" 2>/dev/null || true)
-if item_exists || true; then
-    echo "Found"
-fi
+# ✅ GOOD: Separate declaration from assignment
+g() {
+    local dir
+    dir=$(cd /no/such/path && pwd)  # Non-zero exit triggers errexit
+}
 ```
 
+**Pitfall 3: Global `pipefail` and early-exiting pipeline stages**
+
+With `pipefail`, a command that stops reading early (e.g. `grep -q`, `head -n1`) can cause an upstream writer to get `SIGPIPE` and fail the whole pipeline — even when the logic succeeded. This is a known trade-off ([Bash Pitfalls #60.2](https://mywiki.wooledge.org/BashPitfalls#toc60)). Prefer testing the pipeline result explicitly when early exit is intentional, or disable `pipefail` around that pipeline.
+
+**Pitfall 4: Functions used as conditionals disable errexit inside the function**
+
+If a function is invoked as the condition of `if`, `while`, or in `&&`/`||` lists, errexit may not apply to commands inside that function — behavior can differ from calling the same function as a standalone statement ([BashFAQ/105](https://mywiki.wooledge.org/BashFAQ/105)). The function's **return status** is still the last command executed inside it, so a failing command followed by `echo` can make the function appear to succeed.
+
 **Best Practices:**
-- Use `if ! command` for commands where you want to handle failure explicitly
-- Use `command || true` in command substitutions when failure is acceptable
-- Use explicit exit code checking (`exit_code=$?`) when you need to distinguish between different failure modes
+- Use `if ! command` or `if command; then` for commands where failure is an expected branch
+- In `$(...)`, remember both risks: parent may exit if the last command fails, or may continue with wrong output if a failing command is not last
+- Use `command || rc=$?` to capture exit codes without triggering errexit
 - Avoid temporarily disabling `set -e` unless absolutely necessary (prefer the patterns above)
 
 ### Error Handling Decision Tree
@@ -246,8 +267,8 @@ Choose the appropriate error handling pattern:
 **Fatal Errors:**
 ```bash
 # Use die() for fatal errors (no fake mode needed)
-if [[ ! -f "$CONFIG_FILE" ]] && [[ -z "${EXTERNAL_PEER_IPS:-}" ]]; then
-    die "Configuration file not found and EXTERNAL_PEER_IPS not set"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    die "Configuration file not found: $CONFIG_FILE"
 fi
 
 # Use handle_error_or_exit_fake_mode() for fatal errors that need fake mode support
@@ -311,6 +332,54 @@ anonymize_log_file() {
 - Always use `${var:-}` syntax in cleanup functions to prevent "unbound variable" errors
 - This is especially important when `set -u` or `set -euo pipefail` is enabled
 - Cleanup should be idempotent (safe to run multiple times)
+
+### EXIT Traps Must Disable `set -e`
+
+**Critical:** If any command inside an EXIT trap fails under `set -e`, the trap aborts mid-cleanup. Sockets, temp dirs, and other resources are leaked.
+
+```bash
+# ❌ BAD: set -e kills cleanup mid-way if ssh -O exit fails
+cleanup() {
+    ssh -o ControlPath="$socket" -O exit user@host 2>/dev/null
+    rm -f "$socket" 2>/dev/null       # Never reached if ssh fails!
+    rmdir "$sock_dir" 2>/dev/null
+}
+trap cleanup EXIT
+
+# ✅ GOOD: Disable errexit inside cleanup
+cleanup() {
+    set +e
+    ssh -o ControlPath="$socket" -O exit user@host 2>/dev/null
+    rm -f "$socket" 2>/dev/null
+    rmdir "$sock_dir" 2>/dev/null
+    set -e
+}
+trap cleanup EXIT
+```
+
+**Why:** EXIT traps inherit the shell's `set -e` setting. A failing cleanup command (network timeout, already-removed file) triggers errexit and aborts the trap. Always `set +e` at the start and `set -e` at the end of cleanup traps.
+
+### Capture Exit Codes to Survive `set -e`
+
+When a command may fail legitimately (authentication, network checks), capture its exit code with `|| rc=$?` to prevent `set -e` from killing the script:
+
+```bash
+set -e
+
+# ❌ BAD: Wrong password kills script immediately, no cleanup, no error message
+sshpass -e ssh user@host true
+
+# ✅ GOOD: Capture exit code, handle failure gracefully
+local auth_rc=0
+sshpass -e ssh user@host true || auth_rc=$?
+if [[ $auth_rc -ne 0 ]]; then
+    log_error "Authentication failed (exit code: $auth_rc)"
+    # Cleanup temp resources before returning...
+    return 1
+fi
+```
+
+**Why:** The `||` makes it a compound command, so `set -e` doesn't fire on the left-hand side. This lets you handle failures with proper cleanup and error messages instead of abrupt script death.
 
 ### Signal Handling
 
@@ -858,6 +927,39 @@ local -n array_ref="$ref_name"  # Safe - temp variable prevents conflicts
 
 **Important:** When `set -u` is enabled, always store the reference name in a temp variable before creating the nameref to avoid expansion issues.
 
+### Returning Values via `printf -v` (Variable Name Parameters)
+
+Some helpers return values to the caller by writing to a variable whose **name** is passed as a parameter:
+
+```bash
+# ✅ GOOD: internal locals use distinct names (_prefix) so printf -v reaches the caller
+resolve_settings() {
+    local schedule_out="$1"
+    local flag_out="$2"
+    local _schedule="default"
+    local _flag=1
+    # ... compute _schedule and _flag ...
+    printf -v "$schedule_out" '%s' "$_schedule"
+    printf -v "$flag_out" '%s' "$_flag"
+}
+
+# Caller (set -u enabled):
+local cron_schedule enable_wrapper
+resolve_settings cron_schedule enable_wrapper
+```
+
+```bash
+# ❌ BAD: local name matches a possible output var name — printf -v updates the helper's local, not the caller's
+resolve_settings() {
+    local schedule_out="$1"
+    local enable_wrapper=1   # shadows caller's enable_wrapper under set -u
+    printf -v "$schedule_out" '%s' "$schedule"
+    printf -v "enable_wrapper" '%s' "$enable_wrapper"  # writes to helper local only
+}
+```
+
+**Rule:** In helpers that use `printf -v "$varname"`, never declare `local` variables with the same names as plausible output parameters. Use a `_` prefix for internals (see `resolve_vpn_monitor_cron_settings` in `lib/control/cron_control.sh`).
+
 **When to Use Namerefs vs Returning Arrays:**
 
 - **Use namerefs** when: Working with large arrays, modifying arrays in place, returning complex data structures
@@ -1059,29 +1161,35 @@ Always quote command substitutions to prevent word splitting:
 local output="$(command "$arg")"
 local pid="$(cat "$pidfile")"
 local lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+```
 
 ### Defensive Command Substitution
 
-Use `|| true` when command substitution failure is acceptable:
+Command substitution has two errexit gotchas (see Pitfall 1): a **failing last command** can exit the parent under `set -e`, while a **non-final failure** inside `$(...)` can leave you with wrong output while the parent continues. Choose the pattern based on which case you are handling:
 
 ```bash
-# ✅ GOOD: Use || true when failure is acceptable
+# ✅ GOOD: grep "not found" — continue with empty output (|| true makes last command succeed)
 output=$(grep -F "pattern" "$file" 2>/dev/null || true)
-command_output=$(timeout 5 some_command 2>/dev/null || true)
-func_def=$(declare -f some_function 2>/dev/null || true)
 
-# ❌ BAD: Command substitution failure causes script failure (if set -e is enabled)
+# ✅ GOOD: grep failure must be handled — if disables errexit on the assignment test
+if ! forward_output=$(echo "$xfrm_output" | grep -F "dst ${peer_ip}" 2>/dev/null); then
+    log_message "DEBUG" "SYSTEM" "No xfrm state for peer ${peer_ip}"
+fi
+
+# ❌ BAD: grep exit 1 is last command in $(...) — parent exits under set -e
 forward_output=$(echo "$xfrm_output" | grep -F "dst ${peer_ip}" 2>/dev/null)
-# If grep finds nothing, exit code is 1, which can cause script failure
+
+# ❌ BAD: cd failure is not last — parent continues with wrong pwd in result
+dir=$(cd /no/such/path 2>/dev/null; pwd)
 ```
 
 **When to Use `|| true`:**
-- `grep` commands that may not find matches (exit code 1 is normal)
-- Commands where failure is expected and handled gracefully
+- `grep`/`command` in `$(...)` when empty output on failure is acceptable
+- Background `wait`/`kill` when the process may already have exited
 
 **When NOT to Use `|| true`:**
-- Commands where failure indicates a real problem
-- Commands that should fail the script if they fail
+- When you need to distinguish failure from success — use `if ! var=$(cmd); then` instead
+- Commands where failure indicates a real problem that should stop or branch explicitly
 
 **Examples:**
 ```bash
@@ -1336,9 +1444,10 @@ fi
 ```
 
 **Key Points:**
-- `[[ ]]` supports pattern matching, regex, and more operators
-- **Always quote variables in `[[ ]]` tests** (prevents issues with `set -u`, spaces, and ensures consistency)
-- Use `[ ]` only for POSIX compatibility when needed
+- `[[ ]]` supports pattern matching, regex (`=~`), and more operators than `[ ]`
+- **Quote variables on the left side** of `[[ ]]` tests; for `=~`, leave the regex unquoted on the right (per [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html))
+- Use `[ ]` only for POSIX `sh` compatibility when needed
+- Prefer `(( ))` for numeric comparisons; `<` and `>` inside `[[ ]]` are lexicographic, not numeric
 
 ### Case Statements
 
@@ -1477,58 +1586,65 @@ done
 
 ### Breaking Out of Nested Loops
 
-When you need to exit multiple nested loops, use a flag variable:
+Bash supports `break N` to exit N enclosing loops (documented in `help break` and the [GNU Bash Manual](https://www.gnu.org/software/bash/manual/html_node/Loop-Builtins.html)):
 
 ```bash
-# ✅ GOOD: Use flag variable to break out of nested loops
-found=0
+# ✅ GOOD: break 2 exits both inner and outer loop
 for outer_item in "${outer_array[@]}"; do
     for inner_item in "${inner_array[@]}"; do
         if check_match "$outer_item" "$inner_item"; then
-            found=1
-            break  # Exit inner loop
+            break 2
         fi
     done
-    
-    # Check flag after inner loop
-    if [[ $found -eq 1 ]]; then
-        break  # Exit outer loop
-    fi
 done
-
-# ✅ GOOD: Using function return to exit nested loops
-search_nested() {
-    for outer in "${outer_array[@]}"; do
-        for inner in "${inner_array[@]}"; do
-            if check_match "$outer" "$inner"; then
-                return 0  # Exit function (and all loops)
-            fi
-        done
-    done
-    return 1  # Not found
-}
-
-# Usage:
-if search_nested; then
-    echo "Match found"
-fi
 ```
 
-**Key Points:**
-- Bash doesn't support labeled breaks (like `break 2` in some languages)
-- Use flag variables to break out of nested loops
-- Check the flag after each inner loop completes
-- Consider using functions to encapsulate nested loops (can use `return` to exit)
-- Use descriptive flag names (`found`, `match_found`, `done`, etc.)
+**Pitfall: `break` does not cross subshell boundaries.** Pipelines run the right-hand side in a subshell, so `cmd | while read -r line; do break; done` only breaks the subshell loop — not an outer loop in the parent shell ([Bash Pitfalls #1](https://mywiki.wooledge.org/BashPitfalls), [BashFAQ/105](https://mywiki.wooledge.org/BashFAQ/105)). Use process substitution instead:
 
-**When to Use Each Pattern:**
-- **Flag variable**: When you need to break out of 2-3 levels of nesting
-- **Function return**: When nesting is deep or the logic is complex enough to warrant a function
-- **Restructure**: Consider if nested loops can be simplified or if a function would be clearer
+```bash
+# ❌ BAD: while loop runs in subshell — break/exit cannot reach outer scope
+find "$dir" -type f | while read -r file; do
+    process "$file" && break
+done
+
+# ✅ GOOD: Process substitution keeps the loop in the current shell
+while IFS= read -r file; do
+    process "$file" && break
+done < <(find "$dir" -type f)
+# For filenames with arbitrary bytes, use find -exec or mapfile with NUL delimiters
+```
+
+Alternative patterns when subshells are unavoidable:
+- Use a flag variable checked after the inner loop
+- Encapsulate nested loops in a function and `return 0` to exit all levels
 
 ---
 
 ## File Operations
+
+### Do Not Parse `ls`, `find`, or Command Output as Filename Lists
+
+Never build filename lists from `ls`, `find`, or other command output inside `for` loops — word splitting, globbing, and newline handling break on real-world paths ([Bash Pitfalls #1](https://mywiki.wooledge.org/BashPitfalls#toc1), [Google Shell Style Guide — Wildcard Expansion](https://google.github.io/styleguide/shellguide.html)):
+
+```bash
+# ❌ BAD: Fragile — breaks on spaces, globs, newlines, leading dashes
+for f in $(ls *.mp3); do
+    process "$f"
+done
+
+for f in $(find . -type f); do
+    process "$f"
+done
+
+# ✅ GOOD: Use globs (with nullglob or existence check)
+shopt -s nullglob
+for f in ./*.mp3; do
+    process "$f"
+done
+
+# ✅ GOOD: find -exec (POSIX-portable) or -print0 | while read -d ''
+find . -type f -exec process {} +
+```
 
 ### Reading Files Line by Line
 
@@ -1867,7 +1983,7 @@ validate_integer() {
 
 ### Common Validation Patterns
 
-**Note:** For project-specific validation patterns including using validation functions instead of inline regex, supplementary diagnostics, and codebase-specific validation functions, see `CODE_PATTERNS.md` section on [Validation Patterns](CODE_PATTERNS.md#validation-patterns). For historical context on validation lessons learned, see `CODE_REVIEW_LESSONS_LEARNED.md` [Lesson 2: Always Use Validation Functions Instead of Inline Regex](CODE_REVIEW_LESSONS_LEARNED.md#2-always-use-validation-functions-instead-of-inline-regex).
+**Note:** For project-specific validation patterns (input vs structured output), see `CODE_PATTERNS.md` [Validation Patterns](CODE_PATTERNS.md#validation-patterns) and [Shared Config and XFRM Regex Helpers](CODE_PATTERNS.md#pattern-shared-config-and-xfrm-regex-helpers). Historical context: [CODE_REVIEW_LESSONS_LEARNED.md §2](CODE_REVIEW_LESSONS_LEARNED.md#2-always-use-validation-functions-instead-of-inline-regex).
 
 This section provides reusable validation functions for common use cases:
 
@@ -2141,9 +2257,30 @@ shfmt -d *.sh
 shfmt -w script.sh
 ```
 
-**Formatting Standards:**
-- Use **tabs** for indentation (enforced by shfmt)
+**Formatting Standards** (aligned with [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html) and GitLab's shell scripting guide):
+- Use **tabs** for indentation (enforced by `shfmt` in this project)
 - Tab width: 8 spaces (default)
+
+### Project enforcement
+
+**ShellCheck and shfmt are the official compliance tools** for bash in this repository. Do not add a separate custom linter for patterns ShellCheck already covers (quoting, array iteration, traps, etc.).
+
+| Tool | Role | When it runs |
+|---|---|---|
+| **ShellCheck** | Static analysis (bugs, quoting, SC codes) | Pre-commit (staged files), CI, local |
+| **shfmt** | Formatting (tabs, spacing) | Pre-commit (staged files), CI, local |
+| **`.shellcheckrc`** | Repo-wide ShellCheck dialect and optional checks | Any `shellcheck` run from repo root |
+
+```bash
+# Local checks (same as pre-commit / CI intent)
+shfmt -d *.sh lib/*.sh tests/*.sh
+shellcheck --severity=error *.sh lib/*.sh tests/*.sh
+
+# Broader review (warnings and style)
+shellcheck *.sh lib/*.sh tests/*.sh
+```
+
+Conventions documented in this guide but **not** enforced by ShellCheck or shfmt — function documentation (`Arguments` / `Returns`), `handle_error_or_exit_fake_mode` vs `die`, module sourcing order — rely on code review and Cursor/project rules.
 
 ---
 
@@ -2244,16 +2381,19 @@ fi
 
 ---
 
-## Common Mistakes
+## Common Pitfalls and Gotchas
 
 This section lists common mistakes not covered in detail elsewhere. For detailed explanations, see the referenced sections.
 
-**Common Mistakes Covered in Other Sections:**
+**Common Pitfalls Covered in Other Sections:**
 - **Array Iteration Mistakes**: See "Regular Arrays" and "Common Array Mistakes" sections
 - **Unquoted Variable Expansions**: See "Always Quote Variables" section
+- **Command Substitution and errexit**: See "Common Strict Mode Pitfalls" and "Defensive Command Substitution"
 - **Command Substitution Trailing Newlines**: See "Trailing Newline Pitfall" in Command Substitution section
 - **Strict Mode Pitfalls**: See "Common Strict Mode Pitfalls" in Error Handling and Strict Mode section
 - **Associative Array Declaration**: See "Associative Arrays" section
+- **Pipeline Subshells and `break`**: See "Breaking Out of Nested Loops" in Control Flow section
+- **Parsing `ls`/`find` output**: See "Do Not Parse ls, find, or Command Output as Filename Lists" in File Operations section
 - **Temporary File Security**: See "Temporary File Creation" in File Operations section
 - **Module Sourcing**: See "Module Sourcing" section
 - **Script Directory Setup**: See "Directory Setup" in Script Structure and Setup section
@@ -2291,17 +2431,20 @@ done
 
 **Before submitting code, check:**
 - [ ] Arrays use `[@]` not `[*]` for iteration
-- [ ] All variables are quoted
-- [ ] Command substitutions handle failures (`|| true` or `if` statement)
+- [ ] All variables are quoted (regex RHS of `=~` is the usual exception)
+- [ ] Command substitutions use `|| true`, `if ! var=$(cmd)`, or `if cmd` as appropriate for the failure mode
 - [ ] Function return values are checked
 - [ ] Loop variables are declared as `local` in functions
 - [ ] Associative arrays are pre-declared
+- [ ] No `for f in $(ls …)` or `for f in $(find …)` filename loops
+- [ ] No `cmd | while read` when loop body must affect parent scope
 - [ ] Temporary files use `mktemp` (not hardcoded paths)
 - [ ] Modules are idempotent (safe to source multiple times)
 - [ ] Script directory uses `BASH_SOURCE[0]` not `$0`
 - [ ] Commands are checked for availability before use
 - [ ] Linux-specific syntax is used (not BSD/macOS)
 - [ ] Network commands use timeout
+- [ ] `shellcheck` passes (or disables are documented)
 
 ---
 
@@ -2503,7 +2646,7 @@ Use TODO and FIXME comments to track future improvements and known issues:
 
 ## Module Sourcing
 
-Source modules safely with proper path resolution, error handling, and idempotency:
+Library files use a `.sh` extension and are sourced, not executed directly ([Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html)). Source modules safely with proper path resolution, error handling, and idempotency:
 
 ```bash
 # ✅ GOOD: Safe module sourcing with path resolution
@@ -2592,34 +2735,144 @@ source "${STATE_MODULE_DIR}/resource_monitoring_stats.sh" 2>/dev/null || {
 
 ---
 
+## SSH and sshpass Pitfalls
+
+### `sshpass` + `ssh -f` = Hang
+
+**Critical:** `sshpass` and `ssh -f` are incompatible. Never combine them.
+
+`sshpass` creates a pseudo-terminal (pty) and waits for the pty to close (EOF). `ssh -f` forks to background after authentication, but the backgrounded child keeps the pty slave fd open. `sshpass` blocks forever waiting for an EOF that never comes.
+
+```bash
+# ❌ BAD: Hangs forever — sshpass waits for pty EOF, ssh -f holds pty open
+SSHPASS="$pw" sshpass -e ssh -fN \
+    -o ControlMaster=yes -o ControlPath="$socket" \
+    user@host
+
+# ✅ GOOD: Run a trivial command with ControlPersist instead
+SSHPASS="$pw" sshpass -e ssh \
+    -o ControlMaster=yes -o ControlPath="$socket" -o ControlPersist=60 \
+    user@host true
+```
+
+**Why `true` + `ControlPersist` works:**
+1. `ssh ... true` runs synchronously — sshpass feeds password, ssh authenticates, runs `true`, exits. sshpass sees EOF cleanly.
+2. `ControlPersist=60` tells OpenSSH to keep the master socket alive for 60 seconds of idle time. The master process is managed by OpenSSH, not by our script.
+3. Each subsequent `ssh`/`scp` with `ControlPath=...` resets the idle timer.
+4. No `-f` backgrounding, no race conditions, no retry loops needed.
+
+### Secure Temporary Socket Directories
+
+Never use predictable paths for SSH sockets (symlink attack vector):
+
+```bash
+# ❌ BAD: PID is guessable, attacker can pre-create symlink
+socket="/tmp/ssh-deploy-${host}-$$.sock"
+
+# ✅ GOOD: Random directory with restrictive permissions
+sock_dir=$(mktemp -d /tmp/ssh-deploy-XXXXXX)
+chmod 700 "$sock_dir"
+socket="${sock_dir}/ctrl.sock"
+```
+
+**Cleanup must validate paths:**
+```bash
+# Pattern-guard rmdir to prevent accidental deletion of wrong directory
+[[ "$sock_dir" == /tmp/ssh-deploy-* ]] && rmdir "$sock_dir" 2>/dev/null
+```
+
+---
+
+## Review-Discovered Bash Gotchas
+
+Patterns from code review (summary items **39–41**, **45**, **47–49** in `CODE_REVIEW_LESSONS_LEARNED.md`). Items **42**, **43**, **44**, **46** remain in the lessons summary and `CODE_PATTERNS.md` (path resolution, script removal, test PATH isolation, SSH ControlMaster).
+
+### No `local` in `bash -c` subshells
+
+`local` only works inside functions. Top-level `bash -c "local x=1"` leaves variables empty silently.
+
+```bash
+# ✅ GOOD
+bash -c 'func_exit=$?; exit_code=$func_exit; echo "$exit_code"'
+
+# ❌ BAD
+bash -c 'local func_exit=$?; local exit_code=$func_exit'
+```
+
+### Awk ceiling (no built-in `ceil`)
+
+`int()` truncates toward zero, so `-int(-x)` is wrong for positive fractional values. For positive `v`:
+
+```awk
+(v == int(v)) ? int(v) : int(v) + 1
+```
+
+### Pipeline exit code is the last command's
+
+With `set -o pipefail`, `cmd1 | cmd2` returns `cmd2`'s status. To act on `cmd1`, run it first and capture output/rc — see `CODE_PATTERNS.md` → "Avoid Masking Command Failures in Pipelines".
+
+### Numeric compare when value may be non-numeric
+
+`[[ "$n" -gt "$limit" ]]` fails silently on non-numeric `n`. Prefer arithmetic context:
+
+```bash
+(( n > limit ))  # non-numeric n treated as 0
+```
+
+Example: `lib/lockfile.sh` `check_lockfile_stale()`.
+
+### Do not swallow `source` failures in test helpers
+
+Do not use `source ... 2>/dev/null || true` in `source_function()` — tests pass vacuously when the function under test never loaded.
+
+### Config `#` in quoted values
+
+Do not strip `#` from the RHS with `${assignment%%#*}` before quote-aware parsing — it breaks `VAR="host#1.example.com"`. Handle comments inside `parse_quoted_value()` (`lib/config/config_loading.sh`).
+
+### `set -e` + `[[ condition ]] && command` in sourced libraries
+
+When `condition` is often false, a failed `[[ ]]` as the last command in a function returns non-zero and can abort the caller under `set -e`. Use `if [[ condition ]]; then command; fi` instead.
+
+Example: `manage/lib/ssh_control.sh` optional color/verbose init.
+
+---
+
 ## References
 
-### Official Documentation
+### Authoritative Documentation
 
-- **GNU Bash Manual**: https://www.gnu.org/software/bash/manual/
-- **Bash Guide**: https://mywiki.wooledge.org/BashGuide
-- **Advanced Bash Scripting Guide**: https://tldp.org/LDP/abs/html/
+- **[GNU Bash Manual](https://www.gnu.org/software/bash/manual/)** — Official language reference (prefer over third-party summaries when behavior is unclear)
+- **[Chet Ramey's Bash FAQ](https://tiswww.case.edu/php/chet/bash/FAQ.html)** — Official FAQ from Bash's maintainer
+- **[POSIX Shell Command Language](https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html)** — Relevant when portability to `/bin/sh` matters (this project targets bash on UDM only)
 
-### Tools and Resources
+### Widely Adopted Style and Review Guides
 
-- **ShellCheck**: https://www.shellcheck.net/ - Static analysis tool
-- **shfmt**: https://github.com/mvdan/sh - Shell script formatter
-- **BATS**: https://github.com/bats-core/bats-core - Testing framework
+- **[Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html)** — Quoting, `[[ ]]`, naming, function layout; this project's `shfmt` settings align with it
+- **[GitLab Shell Scripting Guide](https://docs.gitlab.com/development/shell_scripting_guide/)** — ShellCheck/shfmt in CI; references Google style
+- **[ShellCheck](https://www.shellcheck.net/)** — Static analysis; [wiki check descriptions](https://github.com/koalaman/shellcheck/wiki/Checks) document each SC code
+
+### Community Resources (verify against the manual)
+
+Greg's Wiki ([BashGuide](https://mywiki.wooledge.org/BashGuide), [Bash Pitfalls](https://mywiki.wooledge.org/BashPitfalls), [BashFAQ/105 — errexit](https://mywiki.wooledge.org/BashFAQ/105)) is widely cited in `#bash` and ShellCheck discussions. The wiki itself recommends the man/info pages as authoritative when in doubt.
+
+- **[Advanced Bash Scripting Guide](https://tldp.org/LDP/abs/html/)** — Older tutorial; useful for examples but not authoritative for edge-case semantics
+
+### Tools
+
+- **ShellCheck**: https://www.shellcheck.net/
+- **shfmt**: https://github.com/mvdan/sh — Shell script formatter (Google style preset)
+- **BATS**: https://github.com/bats-core/bats-core — Testing framework
 
 ### Project-Specific Documentation
 
-- **CODE_PATTERNS.md** - Detailed patterns used in this codebase
-- **DEVELOPER.md** - Development workflow and tooling
-- **ARCHITECTURE.md** - System architecture and design decisions
-- **TEST_PATTERNS.md** - Testing patterns and best practices
+- **CODE_PATTERNS.md** — Detailed patterns used in this codebase
+- **DEVELOPER.md** — Development workflow and tooling
+- **ARCHITECTURE.md** — System architecture and design decisions
+- **TEST_PATTERNS.md** — Testing patterns and best practices
 
-### Best Practices Sources
+### How This Guide Was Curated
 
-The practices in this guide are based on:
-- GNU Bash Manual official documentation
-- ShellCheck recommendations and wiki
-- Community best practices from reputable sources
-- Patterns established in the UDM VPN Monitor codebase
+Practices here were cross-checked against the GNU Bash Manual, Chet Ramey's FAQ, the Google Shell Style Guide, ShellCheck's documented checks, Greg's Bash Pitfalls/BashFAQ/105 (community), and patterns established in the UDM VPN Monitor codebase. Where community guides disagree (notably around global `set -euo pipefail`), this guide documents the project's choice and the known caveats.
 
 ---
 
@@ -2628,12 +2881,12 @@ The practices in this guide are based on:
 This guide covers essential Bash coding practices:
 
 1. **Script Structure**: Use shebang, headers, and proper directory setup
-2. **Error Handling**: Enable strict mode in main scripts, handle errors explicitly in libraries
+2. **Error Handling**: Enable strict mode in main scripts (with documented errexit caveats), handle errors explicitly in libraries
 3. **Variables**: Always quote, use local in functions, follow naming conventions
 4. **Functions**: Document comprehensively, return error codes, validate parameters
 5. **Arrays**: Use arrays for lists, namerefs for passing by reference, pre-declare arrays populated by sourced files
 6. **Strings**: Trim and normalize input, use proper pattern matching
-7. **Command Substitution**: Use `$()` syntax, quote results, handle failures appropriately
+7. **Command Substitution**: Use `$()` syntax, quote results; handle both exit-on-failure and silent-wrong-output cases in `$(...)`
 8. **Arithmetic**: Use safe timestamp arithmetic, validate and clamp results
 9. **Control Flow**: Use `[[ ]]` for tests, case statements for multiple comparisons
 10. **Files**: Use atomic writes, check readability, handle missing newlines

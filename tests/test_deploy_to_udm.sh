@@ -13,8 +13,9 @@
 # - Full deploy flow with mocked ssh/scp/sshpass
 
 load test_helper
+load helpers/mocks
 
-DEPLOY_SCRIPT="${BATS_TEST_DIRNAME}/../scripts/deploy-to-udm.sh"
+DEPLOY_SCRIPT="${BATS_TEST_DIRNAME}/../manage/deploy-to-udm.sh"
 PROJECT_ROOT="${BATS_TEST_DIRNAME}/.."
 
 # bats test_tags=category:unit
@@ -31,6 +32,7 @@ PROJECT_ROOT="${BATS_TEST_DIRNAME}/.."
 	assert_output --partial "--target-ip"
 	assert_output --partial "--bind-ip"
 	assert_output --partial "--username"
+	assert_output --partial "--dry-run"
 }
 
 # bats test_tags=category:unit
@@ -48,6 +50,71 @@ PROJECT_ROOT="${BATS_TEST_DIRNAME}/.."
 }
 
 # bats test_tags=category:unit
+@test "deploy-to-udm.sh dry-run prints planned steps without password or SSH" {
+	standard_setup
+	local pkg="${TEST_DIR}/dummy-package.zip"
+	touch "$pkg"
+	run bash "$DEPLOY_SCRIPT" \
+		--dry-run \
+		--target-ip 192.168.1.100 \
+		--file "$pkg" 2>&1
+	assert_success
+	assert_output --partial "[dry-run] 192.168.1.100"
+	assert_output --partial "scp ${pkg} -> /tmp/dummy-package.zip"
+	assert_output --partial "./install.sh --silent"
+	assert_output --partial "deploy (dry-run)"
+	refute_output --partial "Password is required"
+	refute_output --partial "Could not connect to"
+}
+
+# bats test_tags=category:unit
+@test "deploy-to-udm.sh dry-run skips archive and uninstall when --skip-uninstall" {
+	standard_setup
+	local pkg="${TEST_DIR}/dummy-package.zip"
+	touch "$pkg"
+	run bash "$DEPLOY_SCRIPT" \
+		--dry-run \
+		--skip-uninstall \
+		--target-ip 192.168.1.100 \
+		--file "$pkg" 2>&1
+	assert_success
+	assert_output --partial "unzip -o dummy-package.zip"
+	refute_output --partial "vpn-monitor-logs-archive"
+	refute_output --partial "uninstall.sh"
+}
+
+# bats test_tags=category:unit
+@test "deploy-to-udm.sh dry-run includes append-missing-config and tail-follow plans" {
+	standard_setup
+	local pkg="${TEST_DIR}/dummy-package.zip"
+	touch "$pkg"
+	run bash "$DEPLOY_SCRIPT" \
+		--dry-run \
+		--append-missing-config \
+		--tail-follow \
+		--target-ip 192.168.1.100 \
+		--file "$pkg" 2>&1
+	assert_success
+	assert_output --partial "--append-missing-config"
+	assert_output --partial "tail -f /data/vpn-monitor/logs/vpn-monitor.log"
+	assert_output --partial "(interactive)"
+}
+
+# bats test_tags=category:unit
+@test "deploy-to-udm.sh dry-run uses bind-ip in output label" {
+	standard_setup
+	local pkg="${TEST_DIR}/dummy-package.zip"
+	touch "$pkg"
+	run bash "$DEPLOY_SCRIPT" \
+		--dry-run \
+		--target-ip 192.168.1.100 \
+		--bind-ip 10.0.0.5 \
+		--file "$pkg" 2>&1
+	assert_success
+	assert_output --partial "[dry-run] 192.168.1.100 bind=10.0.0.5"
+}
+
+# bats test_tags=category:unit
 @test "deploy-to-udm.sh requires --target-ip" {
 	run bash "$DEPLOY_SCRIPT" --file /nonexistent.zip </dev/null 2>&1
 	assert_failure
@@ -56,12 +123,17 @@ PROJECT_ROOT="${BATS_TEST_DIRNAME}/.."
 
 # bats test_tags=category:unit
 @test "deploy-to-udm.sh requires password when not interactive and stdin empty" {
-	# Non-interactive with empty stdin: must pipe password or run interactively
+	# Non-interactive with empty stdin: must pipe password or run interactively.
+	# Use a dummy package so validation reaches credential collection (not help-only exit).
+	standard_setup
+	local pkg="${TEST_DIR}/dummy-package.zip"
+	touch "$pkg"
 	run bash "$DEPLOY_SCRIPT" \
 		--target-ip 192.168.1.100 \
-		--file "${PROJECT_ROOT}/udm-vpn-monitor.zip" </dev/null 2>&1
+		--file "$pkg" </dev/null 2>&1
 	assert_failure
-	assert_output --partial "password"
+	assert_output --partial "Password is required"
+	refute_output --partial "Could not connect to"
 }
 
 # bats test_tags=category:unit
@@ -82,23 +154,7 @@ PROJECT_ROOT="${BATS_TEST_DIRNAME}/.."
 	} >"${orig_conf}.tmp" 2>/dev/null && mv "${orig_conf}.tmp" "$orig_conf" || echo 'LOCAL_UDM_IP="172.31.17.77"' >"$orig_conf"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	# Run deploy without --bind-ip; should use LOCAL_UDM_IP from config
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
@@ -124,23 +180,7 @@ MOCK
 	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
 		--target-ip 192.168.1.100 \
@@ -152,29 +192,46 @@ MOCK
 }
 
 # bats test_tags=category:unit
+@test "deploy-to-udm.sh ssh invocations include ControlMaster, ControlPath, and BindAddress" {
+	# Purpose: Regression guard for ControlMaster / argument construction (no real network).
+	# Expected: Mock ssh receives -o ControlMaster=yes, -o ControlPath=..., and BindAddress when --bind-ip is set.
+	cd "$PROJECT_ROOT"
+	[[ -f udm-vpn-monitor.zip ]] || ./scripts/prepare_install_package.sh >/dev/null 2>&1 || true
+	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
+
+	standard_setup
+	local ssh_log="${TEST_DIR}/ssh_argv.log"
+	rm -f "$ssh_log"
+	setup_deploy_ssh_mocks "#!/bin/bash
+printf '%s\\n' \"\$0 \$*\" >>\"${ssh_log}\"
+if [[ \"\$*\" == *\"-O check\"* ]] || [[ \"\$*\" == *\"-O exit\"* ]]; then
+	exit 0
+fi
+exit 0" >/dev/null
+
+	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
+		--target-ip 192.168.1.100 \
+		--bind-ip 192.168.50.1 \
+		--file \"${PROJECT_ROOT}/udm-vpn-monitor.zip\"" 2>&1
+
+	assert_success
+	assert_file_exist "$ssh_log"
+	run grep -q "ControlMaster=yes" "$ssh_log"
+	assert_success
+	run grep -q "ControlPath=" "$ssh_log"
+	assert_success
+	run grep -q "BindAddress=192.168.50.1" "$ssh_log"
+	assert_success
+}
+
+# bats test_tags=category:unit
 @test "deploy-to-udm.sh full deploy flow succeeds with mocked ssh/scp/sshpass" {
 	cd "$PROJECT_ROOT"
 	[[ -f udm-vpn-monitor.zip ]] || ./scripts/prepare_install_package.sh >/dev/null 2>&1 || true
 	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
 		--target-ip 192.168.1.100 \
@@ -193,23 +250,7 @@ MOCK
 	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
 		--target-ip 192.168.1.100 \
@@ -228,23 +269,7 @@ MOCK
 	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
 		--target-ip 192.168.1.100 \
@@ -263,23 +288,7 @@ MOCK
 	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
 		--target-ip 192.168.1.100 \
@@ -300,23 +309,7 @@ MOCK
 	[[ -f udm-vpn-monitor.zip ]] || skip "Package file not available"
 
 	standard_setup
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
 		--target-ip 192.168.1.100 \
@@ -338,23 +331,7 @@ MOCK
 	standard_setup
 	local log_file="${TEST_DIR}/logs/deploy-to-udm.log"
 	mkdir -p "$(dirname "$log_file")"
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 	export DEPLOY_LOG_FILE="$log_file"
 
 	run bash -c "printf '%s\n' secretpassword123 | \"$DEPLOY_SCRIPT\" \
@@ -382,23 +359,7 @@ MOCK
 	standard_setup
 	mkdir -p "$(dirname "${TEST_DIR}/deploy-registry")"
 
-	local mock_bin="${TEST_DIR}/mock_bin"
-	mkdir -p "$mock_bin"
-	cat >"${mock_bin}/ssh" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/scp" <<'MOCK'
-#!/bin/bash
-exit 0
-MOCK
-	cat >"${mock_bin}/sshpass" <<'MOCK'
-#!/bin/bash
-shift 2
-exec ssh "$@"
-MOCK
-	chmod +x "${mock_bin}/ssh" "${mock_bin}/scp" "${mock_bin}/sshpass"
-	export PATH="${mock_bin}:${PATH}"
+	setup_deploy_ssh_mocks >/dev/null
 	export DEPLOY_REGISTRY_FILE="${TEST_DIR}/deploy-registry"
 
 	run bash -c "printf '%s\n' testpass | \"$DEPLOY_SCRIPT\" \
@@ -409,7 +370,11 @@ MOCK
 	local reg_file="${TEST_DIR}/deploy-registry"
 	assert_file_exist "$reg_file"
 	assert_file_contains "$reg_file" "192.168.1.100"
-	assert_file_contains "$reg_file" "0.8.0"
+	# Version comes from package (vpn-monitor.sh SCRIPT_VERSION)
+	local pkg_version
+	pkg_version=$(parse_script_version_line "$(unzip -p "${PROJECT_ROOT}/udm-vpn-monitor.zip" vpn-monitor.sh 2>/dev/null | grep -E '^SCRIPT_VERSION=' | head -1)")
+	[[ -n "$pkg_version" ]] || skip "Could not get package version"
+	assert_file_contains "$reg_file" "$pkg_version"
 }
 
 # bats test_tags=category:unit
@@ -424,7 +389,7 @@ MOCK
 	echo -e "192.168.1.100\t0.8.0\t2025-02-14T12:00:00" >"$DEPLOY_REGISTRY_FILE"
 
 	# Source and call record_deployment for 192.168.1.10 (substring of 192.168.1.100)
-	source "${PROJECT_ROOT}/scripts/deploy-registry.sh"
+	source "${PROJECT_ROOT}/manage/deploy-registry.sh"
 	record_deployment "192.168.1.10" "0.8.0" "2025-02-14T12:01:00"
 
 	# 192.168.1.100 must still exist; 192.168.1.10 must be added

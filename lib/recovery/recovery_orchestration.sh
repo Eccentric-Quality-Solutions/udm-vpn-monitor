@@ -3,7 +3,7 @@
 # Recovery orchestration functions for UDM VPN Monitor
 # Coordinates recovery actions across xfrm and IPsec recovery methods
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # shellcheck source=lib/recovery/recovery_verification.sh
@@ -20,9 +20,6 @@ source "${RECOVERY_DIR}/ipsec_recovery.sh" 2>/dev/null || true
 #
 # Checks which recovery commands are available and stores results in global variables.
 # This centralizes command availability checks to simplify strategy selection logic.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds (results stored in global variables)
@@ -95,9 +92,10 @@ _is_strategy_applicable() {
 			[[ "${_RECOVERY_IP_AVAILABLE:-0}" -eq 1 ]]
 		;;
 	"ipsec_reload")
-		# Requires tier 2 and ipsec command available
+		# Requires tier 2, ipsec command available, and ENABLE_TIER2_IPSEC_RELOAD=1
 		[[ "$tier" == "2" ]] &&
-			[[ "${_RECOVERY_IPSEC_AVAILABLE:-0}" -eq 1 ]]
+			[[ "${_RECOVERY_IPSEC_AVAILABLE:-0}" -eq 1 ]] &&
+			[[ "${ENABLE_TIER2_IPSEC_RELOAD:-0}" -eq 1 ]]
 		;;
 	"ipsec_restart")
 		# Requires tier 3 and ipsec command available
@@ -499,6 +497,12 @@ surgical_cleanup() {
 		return 1
 	fi
 
+	# Check Tier 2 rate limiting before attempting recovery
+	if ! check_tier2_rate_limit "$location_name"; then
+		handle_error "WARNING" "$location_name" "Tier 2 rate limit exceeded, skipping surgical SA cleanup"
+		return 1
+	fi
+
 	local peer_display
 	peer_display=$(format_peer_display "$external_peer_ip")
 	# Note: surgical_cleanup doesn't have access to internal_peer_ip, so we only show external IP
@@ -529,6 +533,7 @@ surgical_cleanup() {
 			case $xfrm_result in
 			0)
 				# xfrm recovery succeeded
+				record_tier2_recovery
 				return 0
 				;;
 			1)
@@ -553,6 +558,7 @@ surgical_cleanup() {
 			recovery_succeeded=0
 			if execute_ipsec_reload "$external_peer_ip" "$location_name"; then
 				recovery_succeeded=1
+				record_tier2_recovery
 			fi
 			strategy_executed=1
 			;;
@@ -870,7 +876,7 @@ update_location_state() {
 				last_status_log=$(get_peer_state "$location_name" "$external_peer_ip" "last_status_log" "0")
 				local current_time
 				current_time=$(get_unix_timestamp)
-				if [[ -z "$current_time" ]] || [[ ! "$current_time" =~ ^[0-9]+$ ]]; then
+				if [[ -z "$current_time" ]] || ! is_non_negative_integer "$current_time"; then
 					handle_error "WARNING" "SYSTEM" "Invalid timestamp from get_unix_timestamp, skipping periodic status log" 0
 				else
 					local time_diff
@@ -1012,11 +1018,11 @@ determine_recovery_action() {
 		fi
 	fi
 
-	# Tier 2: Surgical cleanup
+	# Tier 2: Surgical cleanup (xfrm or ipsec reload)
 	local recovery_attempted=0
 	if [[ "$failure_count" -ge "$TIER2_THRESHOLD" ]] && [[ "$failure_count" -lt "$TIER3_THRESHOLD" ]]; then
-		recovery_attempted=1
 		if [[ "${NO_ESCALATE:-0}" -eq 1 ]]; then
+			recovery_attempted=1
 			declare -A recovery_info
 			if ! select_recovery_strategy "$external_peer_ip" 2 "recovery_info"; then
 				# No recovery strategy available - log Tier 2 reached but no strategy available
@@ -1029,8 +1035,11 @@ determine_recovery_action() {
 				log_message "INFO" "$location_name" "Tier 2: Would attempt surgical SA cleanup for $ip_display via $command_display (skipped in fake mode)"
 			fi
 		else
+			recovery_attempted=1
 			log_message "INFO" "$location_name" "Tier 2: Attempting surgical SA cleanup for $ip_display"
-			surgical_cleanup "$external_peer_ip" "$location_name"
+			if surgical_cleanup "$external_peer_ip" "$location_name"; then
+				reset_failure_count "$location_name" "$external_peer_ip"
+			fi
 		fi
 	fi
 

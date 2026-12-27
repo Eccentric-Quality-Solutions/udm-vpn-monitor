@@ -38,11 +38,11 @@ bats tests/test_install.sh
 
 ### Test Files by Category
 
-**Script-Specific Tests**: `test_install.sh`, `test_uninstall.sh`, `test_vpn_monitor.sh`, `test_analyze_logs.sh`, `test_anonymize_logs.sh`, `test_check_config.sh`, `test_compare_config.sh`, `test_check_utilities.sh`, `test_vpn_keepalive.sh`, `test_prepare_install_package.sh`, `test_deploy_to_udm.sh`, `test_deploy_to_udms.sh`, `test_migration.sh`
+**Script-Specific Tests**: `test_install.sh`, `test_uninstall.sh`, `test_vpn_monitor.sh`, `test_analyze_logs.sh`, `test_anonymize.sh`, `test_check_config.sh`, `test_compare_config.sh`, `test_check_utilities.sh`, `test_vpn_keepalive.sh`, `test_prepare_install_package.sh`, `test_deploy_to_udm.sh`, `test_deploy_to_udms.sh`
 
 **Integration Tests**: `test_integration.sh`, `test_integration_e2e_recovery.sh`, `test_integration_location.sh`
 
-**Configuration Tests**: `test_config.sh`, `test_config_loading.sh`, `test_config_validation.sh`, `test_config_large_values.sh`, `test_config_overrides.sh`, `test_config_security.sh`, `test_config_order.sh`, `test_config_schema.sh`, `test_config_location.sh`
+**Configuration Tests**: `test_config.sh`, `test_config_loading.sh`, `test_config_validation.sh`, `test_config_large_values.sh`, `test_config_overrides.sh`, `test_config_security.sh`, `test_config_order.sh`, `test_config_location.sh`
 
 **Detection Tests**: `test_detection.sh`, `test_detection_status.sh`, `test_detection_fallback.sh`, `test_detection_network_partition.sh`, `test_detection_rekey.sh`, `test_detection_failure_type.sh`, `test_detection_idle.sh`, `test_detection_xfrm_edge_cases.sh`, `test_detection_ping_multiple.sh`, `test_detection_ping_optional.sh`, `test_detection_ping_summary.sh`, `test_detection_error_recovery.sh`, `test_detection_system_wide_failure.sh`, `test_multiple_peer_edge_cases.sh`, `test_ping_command_building.sh`
 
@@ -56,14 +56,14 @@ bats tests/test_install.sh
 
 **Test Infrastructure Tests**: `test_test_data_generators.sh`, `test_test_isolation.sh`, `test_fixtures_vpn_at_tier.sh`, `test_fixtures_vpn_idle.sh`
 
-**Total**: ~1530 tests across 77 test files
+**Total**: ~1795 tests across 90 test files (see [Test categories](../docs/testing/BATS_GUIDE.md#test-categories) for default fast vs `--slow` split)
 
 ## Test Categories
 
 - **Fast Tests** (default): Run quickly, exclude slow integration and high-risk tests
 - **Slow Tests**: Integration tests and high-risk tests that take longer to run
 
-See [BATS Guide](../docs/BATS_GUIDE.md#test-categories) for detailed test categorization.
+See [BATS Guide](../docs/testing/BATS_GUIDE.md#test-categories) for detailed test categorization.
 
 ## Basic Requirements
 
@@ -75,7 +75,7 @@ Optional (recommended):
 - **GNU parallel** or **rush** - For parallel execution (3-4x faster)
 - **kcov** - For coverage reporting
 
-See [BATS Guide - Test Environment Requirements](../docs/BATS_GUIDE.md#test-environment-requirements) for detailed installation instructions.
+See [BATS Guide - Test Environment Requirements](../docs/testing/BATS_GUIDE.md#test-environment-requirements) for detailed installation instructions.
 
 ## Common Commands
 
@@ -103,7 +103,7 @@ bats tests/test_install.sh -t "install.sh creates installation directory"
 ./tests/run_tests.sh --individual --resume
 ```
 
-See [BATS Guide - Running Tests](../docs/BATS_GUIDE.md#running-tests) for all available options.
+See [BATS Guide - Running Tests](../docs/testing/BATS_GUIDE.md#running-tests) for all available options.
 
 ## Troubleshooting
 
@@ -118,7 +118,7 @@ See [BATS Guide - Running Tests](../docs/BATS_GUIDE.md#running-tests) for all av
 - Install kcov: `brew install kcov` (macOS) or `sudo apt-get install kcov` (Linux)
 - Coverage is optional - tests can run without it
 
-See [BATS Guide - Troubleshooting](../docs/BATS_GUIDE.md#troubleshooting) for detailed troubleshooting information.
+See [BATS Guide - Troubleshooting](../docs/testing/BATS_GUIDE.md#troubleshooting) for detailed troubleshooting information.
 
 ## Test Infrastructure Components
 
@@ -211,7 +211,7 @@ For comprehensive guidance on writing new tests, see:
 
 Current test coverage: **46.9%** (1141/2433 lines)
 
-See [Test Patterns - Test Coverage](../docs/TEST_PATTERNS.md#test-coverage) for coverage goals, module-specific targets, and improvement strategy.
+See [Test Patterns - Test Coverage](../docs/testing/TEST_PATTERNS.md#test-coverage) for coverage goals, module-specific targets, and improvement strategy.
 
 ## External Resources
 

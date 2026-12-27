@@ -371,6 +371,40 @@ declare -gA LOCATIONS
 }
 
 # bats test_tags=category:high-risk,priority:high
+@test "is_location_external_var: accepts valid external variable names" {
+	run is_location_external_var "LOCATION_NYC_EXTERNAL"
+	assert_success
+	run is_location_external_var "LOCATION_NYC_Office_EXTERNAL"
+	assert_success
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "is_location_internal_var: accepts valid internal variable names" {
+	run is_location_internal_var "LOCATION_NYC_INTERNAL"
+	assert_success
+	run is_location_internal_var "LOCATION_LA_Main_Office_INTERNAL"
+	assert_success
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "is_location_var: rejects invalid location variable names" {
+	run is_location_external_var "LOCATION_NYC-Office_EXTERNAL"
+	assert_failure
+	run is_location_external_var "LOCATION_NYC EXTERNAL"
+	assert_failure
+	run is_location_var "INVALID_FORMAT"
+	assert_failure
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "is_location_var: accepts external or internal names" {
+	run is_location_var "LOCATION_NYC_EXTERNAL"
+	assert_success
+	run is_location_var "LOCATION_NYC_INTERNAL"
+	assert_success
+}
+
+# bats test_tags=category:high-risk,priority:high
 @test "extract_location_name - valid external variable name" {
 	# Purpose: Test extracting location name from EXTERNAL variable name
 	# Expected: Location name is extracted correctly
@@ -551,6 +585,50 @@ declare -gA LOCATIONS
 
 	run get_location_internal_ips "INVALID"
 	assert_failure
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "get_location_internal_ips - malformed location data returns distinct exit code" {
+	# Purpose: Malformed location data must not be treated as "empty internal IPs"
+	# Expected: Function returns EXIT_MALFORMED_DATA (7), not 0 with empty string
+	# Importance: Surfaces data corruption instead of masking it (CODEBASE_DEEP_DIVE M4)
+	local config_file="${TEST_DIR}/vpn-monitor.conf"
+	create_test_config "$config_file" \
+		'LOCATION_NYC_EXTERNAL="203.0.113.1"' \
+		"TIER1_THRESHOLD=1" \
+		"TIER2_THRESHOLD=3" \
+		"TIER3_THRESHOLD=5"
+
+	setup_location_config_and_load "$config_file"
+	parse_location_config
+	# Simulate corrupted/malformed entry (valid format is "external:IP|internal:IPs")
+	LOCATIONS["MALFORMED"]="garbage"
+
+	run get_location_internal_ips "MALFORMED"
+	assert_failure
+	[[ $status -eq "${EXIT_MALFORMED_DATA:-7}" ]]
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "get_location_external_ip - malformed location data returns distinct exit code" {
+	# Purpose: Malformed location data must not be treated as "location not found"
+	# Expected: Function returns EXIT_MALFORMED_DATA (7), not 1
+	# Importance: Surfaces data corruption instead of masking it (CODEBASE_DEEP_DIVE M4)
+	local config_file="${TEST_DIR}/vpn-monitor.conf"
+	create_test_config "$config_file" \
+		'LOCATION_NYC_EXTERNAL="203.0.113.1"' \
+		"TIER1_THRESHOLD=1" \
+		"TIER2_THRESHOLD=3" \
+		"TIER3_THRESHOLD=5"
+
+	setup_location_config_and_load "$config_file"
+	parse_location_config
+	# Simulate corrupted entry (valid format is "external:IP|internal:IPs")
+	LOCATIONS["MALFORMED"]="no_external_prefix"
+
+	run get_location_external_ip "MALFORMED"
+	assert_failure
+	[[ $status -eq "${EXIT_MALFORMED_DATA:-7}" ]]
 }
 
 # ============================================================================

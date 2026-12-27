@@ -29,12 +29,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+# shellcheck source=lib/common.sh
+source "${PROJECT_ROOT}/lib/common.sh"
 
 # Parse arguments
 NEW_VERSION=""
@@ -160,17 +156,14 @@ escape_sed_regex() {
 #   Returns first match if multiple version declarations exist
 get_current_version_from_file() {
 	local file="$1"
+	local version
+
 	if [[ ! -f "$file" ]]; then
 		return 1
 	fi
 
-	# Try SCRIPT_VERSION first
-	local version
-	version=$(grep -E '^SCRIPT_VERSION=["'\'']' "$file" 2>/dev/null | head -1 | sed -E "s/^SCRIPT_VERSION=[\"']([^\"']+)[\"'].*/\1/" | tr -d ' ')
-
-	# Fallback to # Version: comment
-	if [[ -z "$version" ]]; then
-		version=$(grep -E '^# Version:' "$file" 2>/dev/null | head -1 | sed -E 's/^# Version:[[:space:]]*//' | tr -d ' ')
+	if ! version=$(extract_script_version "$file"); then
+		version=$(extract_file_version_comment "$file" || true)
 	fi
 
 	if [[ -n "$version" ]]; then
@@ -350,9 +343,6 @@ stage_file() {
 # (install.sh, uninstall.sh), utility scripts (analyze-logs.sh, etc.),
 # and all library files in lib/ directory.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -388,6 +378,9 @@ find_files_with_versions() {
 	if [[ -f "${PROJECT_ROOT}/vpn-monitor-wrapper.sh" ]]; then
 		files+=("${PROJECT_ROOT}/vpn-monitor-wrapper.sh")
 	fi
+	if [[ -f "${PROJECT_ROOT}/vpn-monitor-control.sh" ]]; then
+		files+=("${PROJECT_ROOT}/vpn-monitor-control.sh")
+	fi
 
 	# Installation scripts
 	if [[ -f "${PROJECT_ROOT}/install.sh" ]]; then
@@ -420,9 +413,6 @@ find_files_with_versions() {
 # determines the current version from vpn-monitor.sh, finds all files that
 # need updates, updates each file, and verifies the updates were successful.
 # Supports dry-run mode to preview changes without modifying files.
-#
-# Arguments:
-#   None (uses global NEW_VERSION and DRY_RUN variables set by argument parsing)
 #
 # Returns:
 #   0: All files updated successfully

@@ -78,11 +78,10 @@ LIB_DIR="${BATS_TEST_DIRNAME}/../lib"
 #       # Add custom setup logic here
 #   }
 standard_setup() {
-	# Save original PATH before any modifications
-	# This ensures we can restore PATH in teardown even if test fails
-	# PATH may be modified by add_mock_to_path() during tests
-	ORIGINAL_PATH="${PATH}"
-	export ORIGINAL_PATH
+	# PATH restoration is handled by standard_teardown(), which BATS calls
+	# after every test (including failed tests). Do NOT set a trap on EXIT
+	# here — it overrides BATS's internal EXIT trap and breaks error reporting,
+	# causing test failures to silently vanish ("Executed 0 instead of N").
 
 	# Save original paths
 	ORIGINAL_PWD="$PWD"
@@ -122,6 +121,15 @@ standard_setup() {
 	# Create temporary directory for this test using bats-file's temp_make
 	# This provides consistent temporary directory handling and better cleanup
 	TEST_DIR="$(temp_make --prefix 'vpn-monitor-')"
+
+	# Give each test a private crontab so tests never touch the real one or race
+	# on it. Must precede the ORIGINAL_PATH save: remove_mock_from_path() resets
+	# PATH to that value mid-test and must not re-expose the system crontab.
+	mock_crontab
+
+	# Save PATH before any test-specific modifications (see add_mock_to_path)
+	ORIGINAL_PATH="${PATH}"
+	export ORIGINAL_PATH
 
 	# Create mock directories
 	MOCK_DATA_DIR="${TEST_DIR}/data"
@@ -168,7 +176,6 @@ setup() {
 #   - Restores all test-related environment variables to their original values
 #   - Removes TEST_DIR and all contents using temp_del
 #   - Restores original working directory
-#   - Removes test cron entries containing "test-vpn-monitor"
 #
 # Test Isolation:
 #   This function ensures complete test isolation by restoring all environment
@@ -190,7 +197,7 @@ standard_teardown() {
 	# Always restore PATH, even if test fails
 	# This ensures PATH modifications don't persist between tests
 	if [[ -n "${ORIGINAL_PATH:-}" ]]; then
-		export PATH="$ORIGINAL_PATH"
+		export PATH="${ORIGINAL_PATH#"${TEST_DIR:-}/.mock-bin:"}"
 	fi
 
 	# Restore all test-related environment variables to their original values
@@ -259,19 +266,6 @@ standard_teardown() {
 		done
 		shopt -u nullglob
 	fi
-
-	# Clean up any test cron entries
-	# Remove both "test-vpn-monitor" entries (created by tests) and "vpn-monitor.sh" entries
-	# (created by create_test_cron_entry or install tests) to ensure complete isolation
-	if command -v crontab >/dev/null 2>&1; then
-		crontab -l 2>/dev/null | grep -v "test-vpn-monitor" | grep -v "vpn-monitor.sh" | crontab - || true
-		# If crontab is now empty, remove it completely
-		local crontab_content
-		crontab_content=$(crontab -l 2>/dev/null || echo "")
-		if [[ -z "$crontab_content" ]] || [[ "$crontab_content" =~ ^[[:space:]]*$ ]]; then
-			crontab -r 2>/dev/null || true
-		fi
-	fi
 }
 
 # Teardown function run after each test
@@ -284,7 +278,6 @@ standard_teardown() {
 #   - Restores all test-related environment variables to their original values
 #   - Removes TEST_DIR and all contents using temp_del
 #   - Restores original working directory
-#   - Removes test cron entries containing "test-vpn-monitor"
 #
 # Test Isolation:
 #   This function ensures complete test isolation by restoring all environment
@@ -333,6 +326,7 @@ LOCKFILE_TIMEOUT=60
 ENABLE_PING_CHECK=1
 PING_COUNT=3
 PING_TIMEOUT=2
+STARTUP_GRACE_PERIOD=0
 DEBUG=0
 EOF
 	echo "$config_file"
@@ -507,7 +501,144 @@ create_test_install_setup() {
 		chmod +x "${test_install_dir}/compare-config.sh"
 	fi
 
+	# Fleet controller tools (optional; install copies into $INSTALL_DIR/manage/)
+	if [[ -d "${project_root}/manage" ]]; then
+		cp -r "${project_root}/manage" "${test_install_dir}/manage"
+	fi
+
 	echo "${test_install_dir}/install.sh"
+}
+
+# Copy vpn-monitor-control.sh and lib dependencies into an install tree
+#
+# Arguments:
+#   $1: Install directory (default: TEST_DIR)
+#
+# Returns:
+#   0: Success
+#
+# Side effects:
+#   Creates control script and required lib/ files under the install directory
+setup_control_script_install_tree() {
+	local install_dir="${1:-${TEST_DIR}}"
+	local project_root
+	project_root=$(cd "${BATS_TEST_DIRNAME}/.." && pwd)
+
+	cp "${project_root}/vpn-monitor-control.sh" "${install_dir}/vpn-monitor-control.sh"
+	mkdir -p "${install_dir}/lib/control"
+	cp -r "${project_root}/lib/control/"* "${install_dir}/lib/control/"
+	cp "${project_root}/lib/control.sh" "${install_dir}/lib/control.sh"
+	cp "${project_root}/lib/common.sh" "${install_dir}/lib/common.sh"
+	cp "${project_root}/lib/logging.sh" "${install_dir}/lib/logging.sh"
+	cp "${project_root}/lib/constants.sh" "${install_dir}/lib/constants.sh"
+	cp -r "${project_root}/lib/config" "${install_dir}/lib/"
+	chmod +x "${install_dir}/vpn-monitor-control.sh"
+}
+
+# Prepare dev-install source tree (install.sh copy, stub monitor script, optional config)
+#
+# Arguments:
+#   $1: Path to original install.sh
+#   --no-config: Do not create vpn-monitor.conf
+#   --config CONTENT: Config file body (default: "# Test config")
+#   --with-control: Also copy vpn-monitor-control.sh and lib dependencies
+#
+# Returns:
+#   0: Success
+#   1: Unknown option
+#
+# Output:
+#   Path to test install.sh script
+setup_dev_install() {
+	local install_script="$1"
+	shift
+	local source_dir="${TEST_DIR}/source"
+	local config_content="# Test config"
+	local with_control=0
+	local no_config=0
+
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+		--no-config)
+			no_config=1
+			shift
+			;;
+		--config)
+			config_content="$2"
+			shift 2
+			;;
+		--with-control)
+			with_control=1
+			shift
+			;;
+		*)
+			echo "setup_dev_install: unknown option: $1" >&2
+			return 1
+			;;
+		esac
+	done
+
+	local test_install
+	test_install=$(create_test_install_setup "$install_script" "$source_dir")
+	echo "#!/bin/bash" >"${source_dir}/vpn-monitor.sh"
+	chmod +x "${source_dir}/vpn-monitor.sh"
+	if [[ $no_config -eq 0 ]]; then
+		echo "$config_content" >"${source_dir}/vpn-monitor.conf"
+	fi
+	if [[ $with_control -eq 1 ]]; then
+		setup_control_script_install_tree "$source_dir"
+	fi
+	echo "$test_install"
+}
+
+# Put a file-backed crontab command first on PATH
+#
+# Supports the forms the product uses: -l, -r, - (stdin), and a file argument.
+# Entries live in ${TEST_DIR}/.mock-bin/crontab.txt and vanish with TEST_DIR.
+#
+# Returns:
+#   0: Success
+#
+# Side effects:
+#   Prepends ${TEST_DIR}/.mock-bin to PATH
+mock_crontab() {
+	local bin_dir="${TEST_DIR}/.mock-bin"
+	mkdir -p "$bin_dir"
+	cat >"${bin_dir}/crontab" <<'EOF'
+#!/bin/bash
+file="${BASH_SOURCE[0]}.txt"
+case "${1:--}" in
+-l)
+	[[ -f "$file" ]] || { echo "no crontab for test user" >&2; exit 1; }
+	cat "$file"
+	;;
+-r) rm -f "$file" ;;
+-) cat >"${file}.$$" && mv "${file}.$$" "$file" ;;
+-*) echo "mock crontab: unsupported option: $1" >&2; exit 1 ;;
+*) cp "$1" "$file" ;;
+esac
+EOF
+	chmod +x "${bin_dir}/crontab"
+	export PATH="${bin_dir}:${PATH}"
+}
+
+# Remove vpn-monitor cron entries from the current user's crontab
+#
+# Removes lines matching "vpn-monitor" and "test-vpn-monitor". Clears empty
+# crontab when nothing remains. Acts on the per-test mock (see mock_crontab).
+#
+# Returns:
+#   0: Always succeeds (non-fatal if crontab unavailable)
+clear_vpn_monitor_crontab() {
+	if ! command -v crontab >/dev/null 2>&1; then
+		return 0
+	fi
+	crontab -l 2>/dev/null | grep -v "test-vpn-monitor" | grep -v "vpn-monitor" | crontab - || true
+	local crontab_content
+	crontab_content=$(crontab -l 2>/dev/null || echo "")
+	if [[ -z "$crontab_content" ]] || [[ "$crontab_content" =~ ^[[:space:]]*$ ]]; then
+		crontab -r 2>/dev/null || true
+	fi
 }
 
 # Create a test version of vpn-monitor.sh with custom paths
@@ -671,6 +802,21 @@ assert_cron_entry_not_exists() {
 	if [[ $status -eq 0 ]]; then
 		refute_output --regexp "$pattern"
 	fi
+}
+
+# Assert the crontab contains an exact line
+#
+# Arguments:
+#   $1: expected_line (string) - Exact cron line expected in crontab
+#
+# Returns:
+#   0: Expected cron line found
+#   1: Line missing or different (fails test)
+assert_exact_cron_entry() {
+	local expected_line="$1"
+	run crontab -l
+	assert_success
+	assert_line "$expected_line"
 }
 
 # Create a test cron entry
@@ -1919,9 +2065,6 @@ EOF
 # This is a convenience wrapper around mock_ipsec_status(1) for tests that need
 # ipsec to fail but don't need custom output.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -2052,7 +2195,8 @@ EOF
 # Add mock commands to PATH
 #
 # Prepends TEST_DIR to PATH so mock commands are found before real system commands.
-# Must be called after creating mock commands and before running scripts that use them.
+# Idempotent: if TEST_DIR is already at the front (e.g. from fixtures + setup),
+# PATH is not modified to avoid duplicate entries.
 #
 # Returns:
 #   0: Always succeeds
@@ -2060,13 +2204,17 @@ EOF
 # Side effects:
 #   Modifies PATH environment variable
 add_mock_to_path() {
-	export PATH="${TEST_DIR}:${PATH}"
+	# Avoid duplicate TEST_DIR at front (double-call from fixtures + setup)
+	if [[ "${PATH#"${TEST_DIR}:"}" == "$PATH" && "$PATH" != "$TEST_DIR" ]]; then
+		export PATH="${TEST_DIR}:${PATH}"
+	fi
 }
 
 # Remove mock commands from PATH
 #
-# Removes TEST_DIR from PATH to restore original command search order.
-# Should be called after tests complete to clean up PATH modifications.
+# Restores PATH to ORIGINAL_PATH when set (from standard_setup), so cleanup is
+# complete even after double add_mock_to_path or when a test fails before calling
+# this. If ORIGINAL_PATH is not set, strips TEST_DIR from PATH (legacy fallback).
 #
 # Returns:
 #   0: Always succeeds
@@ -2074,9 +2222,13 @@ add_mock_to_path() {
 # Side effects:
 #   Modifies PATH environment variable
 remove_mock_from_path() {
-	# Use bash parameter expansion instead of sed for better performance and reliability
-	local new_path="${PATH//${TEST_DIR}:/}"
-	export PATH="$new_path"
+	if [[ -n "${ORIGINAL_PATH:-}" ]]; then
+		export PATH="$ORIGINAL_PATH"
+	else
+		# Fallback when not run under standard_setup (e.g. some helpers)
+		local new_path="${PATH//${TEST_DIR}:/}"
+		export PATH="$new_path"
+	fi
 }
 
 # Run code with mocks, ensuring cleanup even on failure
@@ -2350,6 +2502,15 @@ setup_location_vpn_monitor() {
 # Sets up common environment variables used by tests (LOGS_DIR, STATE_DIR, etc.).
 # Creates necessary directories.
 #
+# By default, pre-creates STATE_DIR/.last_run_timestamp so production startup grace
+# does not run on every isolated test (fresh TEST_DIR). Tests that exercise first-run
+# or stale grace behavior should remove or backdate that file after setup, or set
+# TEST_SIMULATE_FIRST_RUN=1 before calling this function.
+#
+# Also writes STATE_DIR/operating_mode as mode=running so recovery paths are exercised
+# by default. Production defaults to observe-only when the file is missing; tests that
+# cover stopped/paused/observe-only should call setup_operating_mode_fixture after this.
+#
 # Arguments:
 #   $1: State directory path (default: ${TEST_DIR})
 #   $2: Logs directory path (default: ${STATE_DIR}/logs)
@@ -2360,6 +2521,8 @@ setup_location_vpn_monitor() {
 # Side effects:
 #   - Creates directories
 #   - Exports LOGS_DIR, STATE_DIR, LOCKFILE, LOG_FILE, RESTART_COUNT_FILE (in STATE_DIR)
+#   - May create .last_run_timestamp (recent) unless TEST_SIMULATE_FIRST_RUN=1
+#   - Creates operating_mode with mode=running (unless STATE_DIR/operating_mode already exists)
 setup_test_environment() {
 	local state_dir="${1:-${TEST_DIR}}"
 	local logs_dir="${2:-${state_dir}/logs}"
@@ -2372,6 +2535,26 @@ setup_test_environment() {
 	export LOCKFILE="${state_dir}/vpn-monitor.lock"
 	export LOG_FILE="${logs_dir}/vpn-monitor.log"
 	export RESTART_COUNT_FILE="${state_dir}/restart_count"
+	export TIER2_RECOVERY_COUNT_FILE="${state_dir}/tier2_recovery_count"
+
+	if [[ "${TEST_SIMULATE_FIRST_RUN:-0}" -ne 1 ]]; then
+		touch "${state_dir}/.last_run_timestamp" 2>/dev/null || true
+	fi
+
+	# Default monitor tests to running so Tier 2/3 recovery is not suppressed by the
+	# product default of observe-only when operating_mode is absent.
+	if [[ ! -f "${state_dir}/operating_mode" ]]; then
+		if command -v setup_operating_mode_fixture >/dev/null 2>&1; then
+			setup_operating_mode_fixture "running" "0" "" "test" "$state_dir" || true
+		else
+			local _om_now
+			_om_now=$(date +%s 2>/dev/null || echo 0)
+			if ! (printf '%s\n' "mode=running" "paused_until=0" "set_at=${_om_now}" "set_by=test" >"${state_dir}/operating_mode.tmp" &&
+				mv "${state_dir}/operating_mode.tmp" "${state_dir}/operating_mode"); then
+				true
+			fi
+		fi
+	fi
 }
 
 # Common detection test setup
@@ -2425,7 +2608,7 @@ setup_detection_test() {
 	local extra_config=("$@")
 
 	# Set up VPN active fixture (requires fixtures/vpn_active to be loaded)
-	setup_vpn_active_fixture "$peer_ip" "$initial_bytes" "$current_bytes" "$spi" "${extra_config[@]}"
+	setup_vpn_active_fixture "$peer_ip" "$initial_bytes" "$current_bytes" "$spi" "${extra_config[@]}" || fail "Fixture setup failed"
 
 	# Add mocks to PATH
 	# Note: setup_vpn_active_fixture() → setup_mock_vpn_environment() already calls add_mock_to_path(),
@@ -2564,6 +2747,10 @@ setup_test_vpn_monitor() {
 # Note:
 #   Location variables (LOCATION_*_EXTERNAL/LOCATION_*_INTERNAL) should be provided as extra_config
 #   This function provides the common test settings; location-specific configs are added via extra_config
+#   Fast-test defaults skip production grace sleep, network partition checks, and ping unless a test
+#   overrides via extra_config (e.g. ENABLE_PING_CHECK=1, ENABLE_NETWORK_PARTITION_CHECK=1,
+#   STARTUP_GRACE_PERIOD=2). Startup grace file state: setup_test_environment() pre-touches
+#   .last_run_timestamp; grace-period tests remove or backdate that file as needed.
 setup_test_location_config() {
 	local config_file="${1:-${TEST_DIR}/vpn-monitor.conf}"
 	shift || true
@@ -2582,10 +2769,12 @@ LOG_FILE="${TEST_DIR}/logs/vpn-monitor.log"
 STATE_DIR="${TEST_DIR}"
 CRON_SCHEDULE="*/1 * * * *"
 LOCKFILE_TIMEOUT=60
-ENABLE_PING_CHECK=1
+ENABLE_PING_CHECK=0
 PING_COUNT=3
 PING_TIMEOUT=2
 ENABLE_NETWORK_PARTITION_CHECK=0
+ENABLE_RESOURCE_MONITORING=0
+STARTUP_GRACE_PERIOD=0
 DEBUG=0
 EOF
 
@@ -3066,9 +3255,6 @@ EOF
 # Creates a mock 'ping' command that always succeeds and outputs packet loss info
 # in the format expected by check_ping_connectivity. Handles all common ping arguments.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -3094,9 +3280,6 @@ EOF
 #
 # Creates a mock 'ping' command that always fails.
 # Used to test ping connectivity checks that should fail.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -3161,9 +3344,6 @@ EOF
 #
 # Creates a mock 'nslookup' command that always fails.
 # Used to prevent DNS fallback from succeeding in tests.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -3752,6 +3932,7 @@ source_recovery_module() {
 # Returns:
 #   0: Function found and sourced successfully
 #   1: Function not found in any module
+#   Non-zero: Sourcing a dependency failed (failure propagates; tests will fail)
 #
 # Side effects:
 #   - Sources the function and its dependencies
@@ -3824,6 +4005,8 @@ source_function() {
 					export LOG_FILE
 					RESTART_COUNT_FILE="${RESTART_COUNT_FILE:-${STATE_DIR}/restart_count}"
 					export RESTART_COUNT_FILE
+					TIER2_RECOVERY_COUNT_FILE="${TIER2_RECOVERY_COUNT_FILE:-${STATE_DIR}/tier2_recovery_count}"
+					export TIER2_RECOVERY_COUNT_FILE
 					CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/vpn-monitor.conf}"
 					export CONFIG_FILE
 					DEBUG="${DEBUG:-0}"
@@ -3832,20 +4015,20 @@ source_function() {
 					# Source entire state.sh module since functions depend on each other
 					if [[ -f "${LIB_DIR}/constants.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/constants.sh" 2>/dev/null || true
+						source "${LIB_DIR}/constants.sh"
 					fi
 					if [[ -f "${LIB_DIR}/common.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/common.sh" 2>/dev/null || true
+						source "${LIB_DIR}/common.sh"
 					fi
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					# Source entire state.sh to make all functions available
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 						# Function already sourced, skip eval below
 						return 0
 					fi
@@ -3888,6 +4071,8 @@ source_function() {
 					export LOG_FILE
 					RESTART_COUNT_FILE="${RESTART_COUNT_FILE:-${STATE_DIR}/restart_count}"
 					export RESTART_COUNT_FILE
+					TIER2_RECOVERY_COUNT_FILE="${TIER2_RECOVERY_COUNT_FILE:-${STATE_DIR}/tier2_recovery_count}"
+					export TIER2_RECOVERY_COUNT_FILE
 					CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/vpn-monitor.conf}"
 					export CONFIG_FILE
 					DEBUG="${DEBUG:-0}"
@@ -3896,20 +4081,20 @@ source_function() {
 					# Source entire config.sh module since functions depend on each other
 					if [[ -f "${LIB_DIR}/constants.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/constants.sh" 2>/dev/null || true
+						source "${LIB_DIR}/constants.sh"
 					fi
 					if [[ -f "${LIB_DIR}/common.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/common.sh" 2>/dev/null || true
+						source "${LIB_DIR}/common.sh"
 					fi
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					# Source entire config.sh to make all functions available
 					if [[ -f "${LIB_DIR}/config.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/config.sh" 2>/dev/null || true
+						source "${LIB_DIR}/config.sh"
 						# Function already sourced, skip eval below
 						return 0
 					fi
@@ -3953,6 +4138,8 @@ source_function() {
 					export LOG_FILE
 					RESTART_COUNT_FILE="${RESTART_COUNT_FILE:-${STATE_DIR}/restart_count}"
 					export RESTART_COUNT_FILE
+					TIER2_RECOVERY_COUNT_FILE="${TIER2_RECOVERY_COUNT_FILE:-${STATE_DIR}/tier2_recovery_count}"
+					export TIER2_RECOVERY_COUNT_FILE
 					CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/vpn-monitor.conf}"
 					export CONFIG_FILE
 					DEBUG="${DEBUG:-0}"
@@ -3961,24 +4148,24 @@ source_function() {
 					# Source entire detection.sh module since functions depend on each other
 					if [[ -f "${LIB_DIR}/constants.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/constants.sh" 2>/dev/null || true
+						source "${LIB_DIR}/constants.sh"
 					fi
 					if [[ -f "${LIB_DIR}/common.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/common.sh" 2>/dev/null || true
+						source "${LIB_DIR}/common.sh"
 					fi
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 					fi
 					# Source entire detection.sh to make all functions available
 					if [[ -f "${LIB_DIR}/detection.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/detection.sh" 2>/dev/null || true
+						source "${LIB_DIR}/detection.sh"
 						# Function already sourced, skip eval below
 						return 0
 					fi
@@ -4023,6 +4210,8 @@ source_function() {
 					export LOG_FILE
 					RESTART_COUNT_FILE="${RESTART_COUNT_FILE:-${STATE_DIR}/restart_count}"
 					export RESTART_COUNT_FILE
+					TIER2_RECOVERY_COUNT_FILE="${TIER2_RECOVERY_COUNT_FILE:-${STATE_DIR}/tier2_recovery_count}"
+					export TIER2_RECOVERY_COUNT_FILE
 					CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/vpn-monitor.conf}"
 					export CONFIG_FILE
 					DEBUG="${DEBUG:-0}"
@@ -4031,28 +4220,28 @@ source_function() {
 					# Source entire recovery.sh module since functions depend on each other
 					if [[ -f "${LIB_DIR}/constants.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/constants.sh" 2>/dev/null || true
+						source "${LIB_DIR}/constants.sh"
 					fi
 					if [[ -f "${LIB_DIR}/common.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/common.sh" 2>/dev/null || true
+						source "${LIB_DIR}/common.sh"
 					fi
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 					fi
 					if [[ -f "${LIB_DIR}/detection.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/detection.sh" 2>/dev/null || true
+						source "${LIB_DIR}/detection.sh"
 					fi
 					# Source entire recovery.sh to make all functions available
 					if [[ -f "${LIB_DIR}/recovery.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/recovery.sh" 2>/dev/null || true
+						source "${LIB_DIR}/recovery.sh"
 						# Function already sourced, skip eval below
 						return 0
 					fi
@@ -4086,7 +4275,7 @@ source_function() {
 					# common.sh is standalone, no dependencies
 					# Source entire common.sh to make all functions available
 					# shellcheck source=/dev/null
-					source "${LIB_DIR}/common.sh" 2>/dev/null || true
+					source "${LIB_DIR}/common.sh"
 					# Function already sourced, skip eval below
 					return 0
 					;;
@@ -4094,7 +4283,7 @@ source_function() {
 					# config.sh needs logging.sh
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					;;
 				"${LIB_DIR}/state.sh")
@@ -4102,20 +4291,20 @@ source_function() {
 					# Source entire state.sh module since functions depend on each other
 					if [[ -f "${LIB_DIR}/constants.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/constants.sh" 2>/dev/null || true
+						source "${LIB_DIR}/constants.sh"
 					fi
 					if [[ -f "${LIB_DIR}/common.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/common.sh" 2>/dev/null || true
+						source "${LIB_DIR}/common.sh"
 					fi
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					# Source entire state.sh to make all functions available
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 						# Function already sourced, skip eval below
 						return 0
 					fi
@@ -4125,17 +4314,17 @@ source_function() {
 					# Also source detection.sh itself to make helper functions available
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 					fi
 					# Source detection.sh to make all helper functions available
 					# (e.g., validate_ipv4, validate_ipv6, etc. used by validate_ip_address)
 					if [[ -f "${LIB_DIR}/detection.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/detection.sh" 2>/dev/null || true
+						source "${LIB_DIR}/detection.sh"
 						# Function already sourced, skip eval below
 						return 0
 					fi
@@ -4144,26 +4333,26 @@ source_function() {
 					# recovery.sh needs detection.sh, state.sh, logging.sh
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 					fi
 					if [[ -f "${LIB_DIR}/detection.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/detection.sh" 2>/dev/null || true
+						source "${LIB_DIR}/detection.sh"
 					fi
 					;;
 				"${LIB_DIR}/lockfile.sh")
 					# lockfile.sh needs state.sh and logging.sh
 					if [[ -f "${LIB_DIR}/logging.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/logging.sh" 2>/dev/null || true
+						source "${LIB_DIR}/logging.sh"
 					fi
 					if [[ -f "${LIB_DIR}/state.sh" ]]; then
 						# shellcheck source=/dev/null
-						source "${LIB_DIR}/state.sh" 2>/dev/null || true
+						source "${LIB_DIR}/state.sh"
 					fi
 					;;
 				esac

@@ -178,6 +178,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	remove_mock_from_path
 }
 
+# Intentional split: deterministic "live PID in lockfile" conflict; parallel acquisition is covered below (flock and fallback paths).
 # bats test_tags=category:high-risk,priority:high
 @test "lockfile acquisition prevents concurrent execution" {
 	# Purpose: Test verifies that lockfile acquisition prevents multiple script instances from running simultaneously
@@ -405,10 +406,12 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	# Create a slow mock ip command that pauses long enough for us to catch the lockfile
 	# This is essential for signal handling tests - the script must be running when we send SIGTERM
+	# Under parallel suite load, keep the hold long enough to outlast lock acquisition + signal timing.
 	cat >"${TEST_DIR}/ip" <<'MOCK_EOF'
 #!/bin/bash
 # Slow mock ip command for signal handling test
-sleep 0.5
+touch "${BASH_SOURCE[0]}.called"
+sleep 5
 if [[ "$*" == *"xfrm state"* ]]; then
     cat << 'EOF'
 src 192.168.1.1 dst 192.168.1.2
@@ -432,26 +435,23 @@ MOCK_EOF
 	PATH="${TEST_DIR}:${PATH}" setsid bash "$test_script" --fake &
 	local script_pid=$!
 
-	# Wait for lockfile to exist (file-based sync using helper)
-	if ! wait_for_file "$lockfile" 2; then
-		# Script may have finished too quickly - not a valid signal test
-		wait "$script_pid" 2>/dev/null || true
-		skip "Script completed before lockfile could be verified - unable to test signal handling"
-	fi
+	# Wait for the mock to run, not just for the lockfile: the file appears shortly before
+	# the script marks the lock as acquired, and a signal in that gap skips its removal.
+	wait_for_file "${TEST_DIR}/ip.called" 15 || fail "Script did not reach detection"
+	assert_file_exist "$lockfile"
 
-	# Send SIGTERM to the entire process group (negative PID targets the group)
-	# This ensures the signal reaches the subshell where the trap is set
-	kill -TERM -- -"$script_pid" 2>/dev/null || kill -TERM "$script_pid" 2>/dev/null || true
+	# Signal the subshell that registers the trap. The PID in the lockfile is $$, i.e. the
+	# parent shell, which has no trap and would exit 143 without any cleanup running.
+	local lock_owner_pid
+	lock_owner_pid=$(pgrep -P "$script_pid")
+	kill -TERM "$lock_owner_pid"
 
-	# Wait for lockfile to be removed (file-based sync using helper)
-	# This indicates the process has exited and cleaned up via trap handler
-	# Using file-based synchronization instead of polling process directly
-	if ! wait_for_file_removed "$lockfile" 2; then
-		# Lockfile still exists after timeout - process may not have cleaned up
-		# Try to wait for process anyway to avoid leaving zombie processes
-		wait "$script_pid" 2>/dev/null || true
-		fail "Lockfile was not removed after SIGTERM (timeout after 2s) - trap handler may not have executed"
-	fi
+	# Check both: a normal exit also removes the lockfile (but not with 143), and an
+	# untrapped SIGTERM also exits 143 (but leaves the lockfile).
+	local exit_code=0
+	wait "$script_pid" || exit_code=$?
+	assert_equal "$exit_code" 143
+	assert_file_not_exist "$lockfile"
 
 	remove_mock_from_path
 }
@@ -1522,13 +1522,13 @@ test_pid=\$!
 # Make directory read-only after a short delay (simulating race condition)
 # Note: This is a best-effort test - timing may vary
 sleep 0.01
-chmod 555 "$state_dir" 2>/dev/null || true
+chmod 555 "$STATE_DIR" 2>/dev/null || true
 
 # Wait for test script to complete
 wait \$test_pid 2>/dev/null || true
 
 # Restore permissions
-chmod 755 "$state_dir" 2>/dev/null || true
+chmod 755 "$STATE_DIR" 2>/dev/null || true
 EOF
 	chmod +x "$race_script"
 
@@ -2313,4 +2313,197 @@ EOF
 	rm -f "$lockfile" "$race_script" 2>/dev/null || true
 
 	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:critical
+@test "acquire_lockfile_flock: loser must not unlink the winner's lockfile path" {
+	# Regression for the bug fixed by reworking acquire_lockfile_flock to open with
+	# `exec 9<>` (no truncate) and only `rm -f` the lockfile when *this* instance
+	# held the lock. In the old code, a losing contender's cleanup unlinked the
+	# path even though it never acquired flock. flock is held on the inode, so the
+	# winner kept running fine — but the now-orphaned path let a third process
+	# create a fresh inode and acquire flock concurrently, breaking mutual exclusion.
+	#
+	# Test plan:
+	#   A acquires the lock and holds it (via a sleep inside main_work).
+	#   B contends and fails. After B exits, the lockfile path MUST still exist
+	#     and contain A's pid — that's the direct invariant the diff enforces.
+	#   C contends after B has exited. With the bug, B's cleanup unlinked the
+	#     path; C would then succeed and ran main_work concurrently with A.
+	#     With the fix, C sees A's lockfile and exits with conflict.
+	#   At the end, exactly one main_work marker exists (A's).
+	if ! command -v flock >/dev/null 2>&1; then
+		skip "flock command not available"
+	fi
+
+	local lib_dir="${BATS_TEST_DIRNAME}/../lib"
+	local lockfile="${TEST_DIR}/regression.lock"
+	local marker_dir="${TEST_DIR}/markers"
+	local ready_marker="${TEST_DIR}/A.ready"
+	mkdir -p "$marker_dir"
+	export STATE_DIR="${TEST_DIR}"
+	export LOG_FILE="${TEST_DIR}/test.log"
+	mkdir -p "$(dirname "$LOG_FILE")"
+
+	# Tiny driver: source lockfile.sh, call acquire_lockfile_flock with a
+	# main_work that announces it ran and (optionally) sleeps. Each contender
+	# uses its own ready/marker files derived from $$.
+	local driver="${TEST_DIR}/lock_driver.sh"
+	cat >"$driver" <<'EOF'
+#!/bin/bash
+# args: <hold_seconds> <lockfile> <marker_dir> <lib_dir> [ready_marker]
+hold="$1"
+LOCKFILE="$2"
+marker_dir="$3"
+LIB_DIR="$4"
+ready_marker="${5:-}"
+export LIB_DIR LOCKFILE
+export LOCKFILE_TIMEOUT=300
+export STATE_DIR="$(dirname "$LOCKFILE")"
+export LOG_FILE="${STATE_DIR}/driver.log"
+# shellcheck source=/dev/null
+source "${LIB_DIR}/common.sh"
+# shellcheck source=/dev/null
+source "${LIB_DIR}/logging.sh"
+# shellcheck source=/dev/null
+source "${LIB_DIR}/lockfile.sh"
+
+main_work() {
+	: >"${marker_dir}/ran.$$"
+	if [[ -n "$ready_marker" ]]; then
+		: >"$ready_marker"
+	fi
+	if [[ "$hold" != "0" ]]; then
+		sleep "$hold"
+	fi
+}
+acquire_lockfile_flock main_work
+EOF
+	chmod +x "$driver"
+
+	# A: winner. Holds the lock for ~2s; signals readiness via $ready_marker.
+	bash "$driver" 2 "$lockfile" "$marker_dir" "$lib_dir" "$ready_marker" >"${TEST_DIR}/A.out" 2>&1 &
+	local pid_a=$!
+
+	# Wait for A to acquire the lock (bounded — fail loudly if not).
+	local waited=0
+	while [[ ! -e "$ready_marker" ]] && [[ $waited -lt 50 ]]; do
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	[[ -e "$ready_marker" ]] || {
+		kill "$pid_a" 2>/dev/null || true
+		fail "Process A did not acquire lock within 5s"
+	}
+
+	# Capture A's lockfile content for the post-B assertion.
+	local content_before_b
+	content_before_b=$(cat "$lockfile")
+	[[ -n "$content_before_b" ]] || fail "Lockfile empty after A acquired (expected timestamp:pid)"
+
+	# B: contender. Should fail to acquire, exit cleanly. CRITICAL: must NOT rm the path.
+	bash "$driver" 0 "$lockfile" "$marker_dir" "$lib_dir" "" >"${TEST_DIR}/B.out" 2>&1 &
+	local pid_b=$!
+	wait "$pid_b" || true
+
+	# === The regression assertion ===
+	[[ -e "$lockfile" ]] || fail "Loser unlinked the winner's lockfile path (the bug)"
+	local content_after_b
+	content_after_b=$(cat "$lockfile")
+	[[ "$content_after_b" == "$content_before_b" ]] ||
+		fail "Loser corrupted lockfile content: before='${content_before_b}' after='${content_after_b}'"
+
+	# C: with the bug, B's unlink would have let C acquire a fresh inode here.
+	# With the fix, C sees A's still-present lockfile and exits with conflict.
+	bash "$driver" 0 "$lockfile" "$marker_dir" "$lib_dir" "" >"${TEST_DIR}/C.out" 2>&1 &
+	local pid_c=$!
+	wait "$pid_c" || true
+
+	# Wait for A to finish its hold.
+	wait "$pid_a" || true
+
+	# Exactly one marker should exist — A's. If C had also acquired (the bug),
+	# we'd see two markers.
+	local marker_count
+	marker_count=$(find "$marker_dir" -name 'ran.*' -type f | wc -l)
+	[[ "$marker_count" -eq 1 ]] || {
+		echo "FAIL: expected 1 ran marker (only winner runs main_work), got $marker_count" >&2
+		ls -la "$marker_dir" >&2
+		fail "Mutual exclusion broken: a contender ran main_work while A still held the lock"
+	}
+
+	# A should have cleaned up its own lockfile on exit.
+	[[ ! -e "$lockfile" ]] || {
+		echo "WARN: lockfile not cleaned up after winner exit: $lockfile" >&2
+	}
+
+	rm -f "$lockfile" "$driver" "$ready_marker"
+	rm -rf "$marker_dir"
+}
+
+# bats test_tags=category:high-risk,priority:critical
+@test "acquire_lockfile_flock: concurrent stale-lock contenders allow only one winner" {
+	# Regression: if two processes observed the same stale lockfile, the loser
+	# used to remove the path after failing flock. That unlinked the winner's
+	# locked inode and let the loser acquire a fresh inode, so both ran main_work.
+	if ! command -v flock >/dev/null 2>&1; then
+		skip "flock command not available"
+	fi
+
+	local lib_dir="${BATS_TEST_DIRNAME}/../lib"
+	local driver="${TEST_DIR}/stale_lock_driver.sh"
+
+	cat >"$driver" <<'EOF'
+#!/bin/bash
+# args: <name> <hold_seconds> <lockfile> <marker_dir> <lib_dir>
+name="$1"
+hold="$2"
+LOCKFILE="$3"
+marker_dir="$4"
+LIB_DIR="$5"
+export LIB_DIR LOCKFILE
+export LOCKFILE_TIMEOUT=1
+export STATE_DIR="$(dirname "$LOCKFILE")"
+export LOG_FILE="${STATE_DIR}/driver.log"
+# shellcheck source=/dev/null
+source "${LIB_DIR}/common.sh"
+# shellcheck source=/dev/null
+source "${LIB_DIR}/logging.sh"
+# shellcheck source=/dev/null
+source "${LIB_DIR}/lockfile.sh"
+
+main_work() {
+	: >"${marker_dir}/ran.${name}.$$"
+	sleep "$hold"
+}
+acquire_lockfile_flock main_work
+EOF
+	chmod +x "$driver"
+
+	local i
+	for i in {1..10}; do
+		local iter_dir="${TEST_DIR}/stale-race-${i}"
+		local lockfile="${iter_dir}/vpn-monitor.lock"
+		local marker_dir="${iter_dir}/markers"
+		mkdir -p "$marker_dir"
+		printf '1:999999\n' >"$lockfile"
+		touch -d "@1" "$lockfile" 2>/dev/null || skip "touch -d unavailable"
+
+		bash "$driver" "A${i}" 0.2 "$lockfile" "$marker_dir" "$lib_dir" >"${iter_dir}/A.out" 2>&1 &
+		local pid_a=$!
+		bash "$driver" "B${i}" 0.2 "$lockfile" "$marker_dir" "$lib_dir" >"${iter_dir}/B.out" 2>&1 &
+		local pid_b=$!
+		wait "$pid_a" || true
+		wait "$pid_b" || true
+
+		local marker_count
+		marker_count=$(find "$marker_dir" -name 'ran.*' -type f | wc -l)
+		[[ "$marker_count" -eq 1 ]] || {
+			echo "FAIL: iteration $i expected 1 winner, got $marker_count" >&2
+			ls -la "$marker_dir" >&2
+			fail "Mutual exclusion broken for concurrent stale-lock contenders"
+		}
+	done
+
+	rm -f "$driver"
 }

@@ -62,10 +62,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	run bash "$test_install" --dev --silent --no-cron
 	# Should succeed in dev mode even without root
@@ -81,10 +78,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	run bash "$test_install" --dev --silent --no-cron
 	assert_success
@@ -102,10 +96,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	run bash "$test_install" --dev --silent --no-cron
 	assert_success
@@ -118,6 +109,11 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 	assert_file_exist "${TEST_DIR}/vpn-monitor/vpn-monitor.conf"
 	# Verify config file has readable permissions (644 is typical for config files)
 	assert_file_permission 644 "${TEST_DIR}/vpn-monitor/vpn-monitor.conf"
+	# Fleet controller tree (top-level manage/)
+	assert_dir_exist "${TEST_DIR}/vpn-monitor/manage"
+	assert_file_exist "${TEST_DIR}/vpn-monitor/manage/status-udms.sh"
+	assert_file_executable "${TEST_DIR}/vpn-monitor/manage/status-udms.sh"
+	assert_file_exist "${TEST_DIR}/vpn-monitor/manage/lib/ssh_control.sh"
 }
 
 # bats test_tags=category:unit
@@ -129,9 +125,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 
 	# Create source files with install.sh and lib directory (without config)
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 
 	run bash "$test_install" --dev --silent --no-cron
 	assert_success
@@ -156,10 +150,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --config "LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"")
 
 	# First installation
 	run bash "$test_install" --dev --silent --no-cron
@@ -185,10 +176,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --config "LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"")
 
 	# First installation
 	run bash "$test_install" --dev --silent --no-cron
@@ -213,8 +201,7 @@ INSTALL_SCRIPT="${BATS_TEST_DIRNAME}/../install.sh"
 	cd "$TEST_DIR"
 
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 	# Template with NO_ESCALATE (will be missing from existing after we remove it)
 	cat >"${TEST_DIR}/source/vpn-monitor.conf" <<EOF
 LOCATION_NYC_EXTERNAL="192.168.1.1"
@@ -249,8 +236,7 @@ EOF
 	cd "$TEST_DIR"
 
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 	cat >"${TEST_DIR}/source/vpn-monitor.conf" <<EOF
 LOCATION_NYC_EXTERNAL="192.168.1.1"
 TIER1_THRESHOLD=1
@@ -285,8 +271,7 @@ EOF
 
 	local project_root="${BATS_TEST_DIRNAME}/.."
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 	# Use repo default config so template has /data/vpn-monitor paths for LOG_FILE and STATE_DIR
 	cp "${project_root}/vpn-monitor.conf" "${TEST_DIR}/source/vpn-monitor.conf"
 	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
@@ -326,9 +311,7 @@ EOF
 	cd "$TEST_DIR"
 
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 	# No vpn-monitor.conf in source so install creates default config with empty LOCATION_NYC_EXTERNAL=""
 
 	# Run install without --silent so validate_config_after_install prompts when no locations
@@ -349,9 +332,7 @@ EOF
 	cd "$TEST_DIR"
 
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 
 	# Input: yes, NYC, 203.0.113.1, 192.168.1.1, 192.168.1.100, yes (add another), DC, 198.51.100.1, 10.0.0.1, (no local UDM prompt), no
 	run bash "$test_install" --dev --no-cron < <(printf 'yes\nNYC\n203.0.113.1\n192.168.1.1\n192.168.1.100\nyes\nDC\n198.51.100.1\n10.0.0.1\nno\n')
@@ -373,10 +354,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	run bash "$test_install" --dev --silent --no-cron
 	assert_success
@@ -390,45 +368,33 @@ EOF
 
 # bats test_tags=category:unit
 @test "install.sh sets up cron job when not skipped" {
-	# Purpose: Test verifies that the install script creates cron job for scheduled execution when not disabled
-	# Expected: Script creates cron entry with default or configured schedule for automated monitoring
-	# Importance: Cron job ensures VPN monitoring runs automatically on schedule without manual intervention
+	# Purpose: Test verifies that the install script creates a direct vpn-monitor.sh cron line when not disabled
+	# Expected: Default schedule */1 * * * * and log redirection to INSTALL_DIR/logs/cron.log (dev: TEST_DIR/vpn-monitor)
+	# Importance: Cron job ensures VPN monitoring runs automatically; exact line guards wrapper vs direct regressions
 	cd "$TEST_DIR"
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
-	# Remove any existing cron entries first
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	# Remove any existing vpn-monitor entries first (match install.sh: direct and wrapper)
+	clear_vpn_monitor_crontab
 
 	# Run install script - may fail if crontab has issues, but should at least attempt setup
 	run bash "$test_install" --dev --silent
 
-	# Check if cron entry was created (even if script had warnings)
-	run crontab -l 2>/dev/null
-	if [[ $status -eq 0 ]]; then
-		# If crontab works, check for entry
-		if echo "$output" | grep -q "vpn-monitor.sh"; then
-			# Cron entry exists - test passes
-			assert_success "Cron entry was created"
-		else
-			# Skip condition: Cron entry creation may fail in test environment without proper permissions
-			# Script may have failed to create cron entry, but that's acceptable in test environment
-			# The important thing is the script attempted to set it up
-			skip "Cron entry not created (test requires root privileges or crontab permissions to verify cron entry creation)"
-		fi
-	else
-		# Skip condition: Crontab command not available or permission denied in test environment
-		# Crontab not available or permission denied - skip test
-		skip "Crontab not available or permission denied (test requires crontab command and appropriate permissions to verify cron setup)"
-	fi
+	# In dev mode, INSTALL_DIR is ${PWD}/vpn-monitor (we cd to TEST_DIR). Minimal source config
+	# has no ENABLE_MONITOR_WRAPPER= line; missing key defaults to wrapper (ADR-0032).
+	# Full install copies vpn-monitor.conf with ENABLE_MONITOR_WRAPPER=1.
+	local install_dir="${TEST_DIR}/vpn-monitor"
+	local expected_cron
+	expected_cron="*/1 * * * * ${install_dir}/vpn-monitor-wrapper.sh >> ${install_dir}/logs/cron.log 2>&1 &"
+
+	# Exact line guards wrong schedule, wrapper vs direct, or log path
+	assert_exact_cron_entry "$expected_cron"
 
 	# Clean up
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	clear_vpn_monitor_crontab
 }
 
 # bats test_tags=category:unit
@@ -440,42 +406,26 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 	load helpers/config
 	create_test_config "${TEST_DIR}/source/vpn-monitor.conf" \
 		'LOCATION_TEST_EXTERNAL=""' \
 		'CRON_SCHEDULE="*/5 * * * *"'
 	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
 
-	# Remove any existing cron entries first
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	# Remove any existing vpn-monitor entries first (match install.sh: direct and wrapper)
+	clear_vpn_monitor_crontab
 
 	run bash "$test_install" --dev --silent
 	assert_success
 
-	# Check cron entry uses custom schedule
-	# Filter to only vpn-monitor entries (matches both vpn-monitor.sh and vpn-monitor-wrapper.sh)
-	local cron_output
-	cron_output=$(crontab -l 2>/dev/null | grep "vpn-monitor" || true)
-	if [[ -n "$cron_output" ]]; then
-		# vpn-monitor cron entry exists - check it uses the custom schedule
-		if echo "$cron_output" | grep -q "*/5 * * * *"; then
-			# Schedule matches - test passes
-			:
-		else
-			# Entry exists but schedule doesn't match
-			echo "Expected schedule '*/5 * * * *' but found: $cron_output" >&2
-			return 1
-		fi
-	else
-		# Skip condition: Cron entry verification requires crontab access and appropriate permissions
-		# Cron entry not found - may be a test environment issue
-		skip "Cron entry not found (test requires root privileges or crontab permissions to verify cron entry exists)"
-	fi
+	local install_dir="${TEST_DIR}/vpn-monitor"
+	local expected_cron
+	expected_cron="*/5 * * * * ${install_dir}/vpn-monitor-wrapper.sh >> ${install_dir}/logs/cron.log 2>&1 &"
+	assert_exact_cron_entry "$expected_cron"
 
 	# Clean up
-	crontab -l 2>/dev/null | grep -v "vpn-monitor" | crontab - || true
+	clear_vpn_monitor_crontab
 }
 
 # bats test_tags=category:unit
@@ -487,8 +437,7 @@ EOF
 
 	# Create source files with install.sh, lib, and wrapper
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 	load helpers/config
 	create_test_config "${TEST_DIR}/source/vpn-monitor.conf" \
 		'LOCATION_TEST_EXTERNAL=""' \
@@ -498,26 +447,20 @@ EOF
 	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
 
 	# Remove any existing cron entries first
-	crontab -l 2>/dev/null | grep -v "vpn-monitor" | crontab - || true
+	clear_vpn_monitor_crontab
 
 	run bash "$test_install" --dev --silent
 	assert_success
 
-	# Check cron entry uses wrapper
-	local cron_output
-	cron_output=$(crontab -l 2>/dev/null | grep "vpn-monitor" || true)
-	if [[ -n "$cron_output" ]]; then
-		assert_output --partial "wrapper (sub-minute)"
-		if ! echo "$cron_output" | grep -q "vpn-monitor-wrapper.sh"; then
-			echo "Expected vpn-monitor-wrapper.sh in cron, found: $cron_output" >&2
-			return 1
-		fi
-	else
-		skip "Cron entry not found (test requires crontab access)"
-	fi
+	assert_output --partial "wrapper (sub-minute)"
+
+	local install_dir="${TEST_DIR}/vpn-monitor"
+	local expected_cron
+	expected_cron="*/1 * * * * ${install_dir}/vpn-monitor-wrapper.sh >> ${install_dir}/logs/cron.log 2>&1 &"
+	assert_exact_cron_entry "$expected_cron"
 
 	# Clean up
-	crontab -l 2>/dev/null | grep -v "vpn-monitor" | crontab - || true
+	clear_vpn_monitor_crontab
 }
 
 # bats test_tags=category:unit
@@ -529,10 +472,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	run bash "$test_install" --dev --silent --no-cron
 	assert_success
@@ -569,10 +509,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Test with invalid flag - should fail and show help
 	run bash "$test_install" --invalid-flag
@@ -594,10 +531,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Test with multiple invalid flags - should fail on first invalid one
 	run bash "$test_install" --dev --unknown-flag
@@ -615,10 +549,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# --overwrite-conf without --silent should warn
 	run bash "$test_install" --dev --no-cron --overwrite-conf <<<"no"
@@ -626,8 +557,8 @@ EOF
 }
 
 # bats test_tags=category:unit,priority:high
-@test "install.sh check_and_setup_routes tests all IPs from all locations with proper fallback" {
-	# Purpose: Test verifies that check_and_setup_routes() tests all internal IPs from all locations,
+@test "install.sh ensure_default_lan_local_ip_for_ping_install tests all IPs from all locations with proper fallback" {
+	# Purpose: Test verifies that ensure_default_lan_local_ip_for_ping_install() tests all internal IPs from all locations,
 	#          uses proper ping fallback logic, and sets LOG_FILE correctly
 	# Expected: All configured internal IPs are tested, ping fallback logic is used, LOG_FILE is set
 	# Importance: Ensures ping connectivity testing works correctly during installation with multiple locations/IPs
@@ -635,9 +566,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 
 	# Create config file with multiple locations and multiple internal IPs
 	load helpers/config
@@ -693,7 +622,7 @@ EOF
 	# Add mocks to PATH
 	add_mock_to_path
 
-	# Run install script in dev mode - this will call check_and_setup_routes()
+	# Run install script in dev mode - this will call ensure_default_lan_local_ip_for_ping_install()
 	run bash "$test_install" --dev --silent --no-cron
 
 	# Installation should succeed
@@ -752,7 +681,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 
 	# Create a vpn-monitor.sh with an old version
 	cat >"${TEST_DIR}/source/vpn-monitor.sh" <<'EOF'
@@ -794,10 +723,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Create a directory that we can't write to
 	mkdir -p "${TEST_DIR}/readonly"
@@ -840,10 +766,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Create installation directory but make it read-only after creation
 	# This simulates a scenario where directory exists but we can't write files
@@ -871,10 +794,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Simulate partial installation: directory exists but lib is missing
 	mkdir -p "${TEST_DIR}/vpn-monitor"
@@ -900,10 +820,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Simulate partial installation: directory and lib exist, but main script is missing
 	mkdir -p "${TEST_DIR}/vpn-monitor/lib"
@@ -928,10 +845,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
 	# Simulate partial installation: lib directory exists but files are incomplete
 	mkdir -p "${TEST_DIR}/vpn-monitor/lib"
@@ -951,105 +865,51 @@ EOF
 # bats test_tags=category:unit
 @test "install.sh handles cron entry conflicts - detects existing entry" {
 	# Purpose: Test verifies that install.sh detects existing cron entries and doesn't create duplicates
-	# Expected: Script detects existing cron entry and warns user without creating duplicate
+	# Expected: Script detects existing cron entry and reinstalls a single replacement
 	# Importance: Prevents duplicate cron entries which could cause multiple instances running
 	cd "$TEST_DIR"
 
-	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
-	# Remove any existing cron entries first
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
-
-	# First installation - creates cron entry
+	# First installation creates the cron entry
 	run bash "$test_install" --dev --silent
 	assert_success
+	run crontab -l
+	assert_output --partial "vpn-monitor"
 
-	# Verify cron entry was created
-	run crontab -l 2>/dev/null
-	if [[ $status -eq 0 ]] && echo "$output" | grep -q "vpn-monitor.sh"; then
-		# Cron entry exists, now test conflict detection
-		local cron_count
-		cron_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor.sh" || echo "0")
+	# Re-install replaces the existing entry
+	run bash "$test_install" --dev --silent
+	assert_success
+	assert_output --partial "Removed existing vpn-monitor cron entry"
+	assert_output --partial "Cron job installed"
 
-		# Re-run install - should remove existing and re-add (update to match config)
-		run bash "$test_install" --dev --silent
-		assert_success
-
-		# Verify existing entry was removed and replaced
-		assert_output --partial "Removed existing vpn-monitor cron entry"
-		assert_output --partial "Cron job installed"
-
-		# Verify only one entry exists (no duplicates)
-		local new_cron_count
-		new_cron_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo "0")
-		if [[ $new_cron_count -ne 1 ]]; then
-			echo "Expected exactly 1 cron entry, but found $new_cron_count" >&2
-			return 1
-		fi
-	else
-		skip "Crontab not available or permission denied (test requires crontab access to verify cron conflict detection)"
-	fi
-
-	# Clean up
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	run grep -c "vpn-monitor" <(crontab -l)
+	assert_output 1
 }
 
 # bats test_tags=category:unit
 @test "install.sh handles cron entry conflicts - multiple existing entries" {
 	# Purpose: Test verifies that install.sh handles multiple existing cron entries correctly
-	# Expected: Script detects existing entries and warns without creating additional duplicates
+	# Expected: Script detects existing entries and consolidates to a single install entry
 	# Importance: Handles edge case where user may have manually added duplicate entries
 	cd "$TEST_DIR"
 
-	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 
-	# Remove any existing cron entries first
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
-
-	# Manually create multiple cron entries (simulating user error or previous issues)
+	# Seed duplicate cron entries (simulating user error or previous issues)
 	local test_cron_entry
 	test_cron_entry="*/1 * * * * ${TEST_DIR}/vpn-monitor/vpn-monitor.sh >> ${TEST_DIR}/vpn-monitor/logs/cron.log 2>&1"
-	(
-		crontab -l 2>/dev/null || true
-		echo "$test_cron_entry"
-		echo "$test_cron_entry"
-	) | crontab - 2>/dev/null || skip "Cannot create test cron entries (requires crontab access)"
+	printf '%s\n' "$test_cron_entry" "$test_cron_entry" | crontab -
 
-	# Count existing entries
-	local initial_count
-	initial_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor.sh" || echo "0")
-	if [[ $initial_count -lt 2 ]]; then
-		skip "Could not create multiple cron entries for test (requires crontab access)"
-	fi
-
-	# Run install - should remove existing entries and add single entry
 	run bash "$test_install" --dev --silent
 	assert_success
-
-	# Verify existing entries were removed and single entry installed
 	assert_output --partial "Removed existing vpn-monitor cron entry"
 	assert_output --partial "Cron job installed"
 
-	# Verify exactly one entry exists (consolidated from multiple)
-	local final_count
-	final_count=$(crontab -l 2>/dev/null | grep -c "vpn-monitor" || echo "0")
-	if [[ $final_count -ne 1 ]]; then
-		echo "Expected exactly 1 cron entry after install, but found $final_count" >&2
-		return 1
-	fi
-
-	# Clean up
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	run grep -c "vpn-monitor" <(crontab -l)
+	assert_output 1
 }
 
 # bats test_tags=category:unit
@@ -1061,7 +921,7 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
 
 	# Create a vpn-monitor.sh that will cause validation to fail
 	# (missing required content or invalid syntax)
@@ -1117,11 +977,8 @@ EOF
 
 	# Create source files with install.sh and lib directory
 	local test_install
-	test_install=$(create_test_install_setup "$INSTALL_SCRIPT" "${TEST_DIR}/source")
-	echo "#!/bin/bash" >"${TEST_DIR}/source/vpn-monitor.sh"
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT")
 	echo "SCRIPT_VERSION=\"0.7.0\"" >>"${TEST_DIR}/source/vpn-monitor.sh"
-	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
-	echo "# Test config" >"${TEST_DIR}/source/vpn-monitor.conf"
 
 	# Create a corrupted installation: directory exists with only some files
 	mkdir -p "${TEST_DIR}/vpn-monitor/logs"
@@ -1140,4 +997,59 @@ EOF
 	assert_dir_exist "${TEST_DIR}/vpn-monitor/lib"
 	assert_file_exist "${TEST_DIR}/vpn-monitor/lib/common.sh"
 	assert_file_exist "${TEST_DIR}/vpn-monitor/vpn-monitor.conf"
+}
+
+# bats test_tags=category:unit
+@test "install.sh idempotent: consecutive installs yield single cron line and single config keys" {
+	# Purpose: Re-running install after a successful install must not stack duplicate crontab lines or duplicate KEY= rows.
+	# Expected: Two full installs leave exactly one vpn-monitor cron entry and one ENABLE_MONITOR_WRAPPER= line.
+	# Importance: Operator mistakes and automation may invoke install twice; duplicates break schedules and parsing.
+	cd "$TEST_DIR"
+
+	local test_install
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --no-config)
+	cat >"${TEST_DIR}/source/vpn-monitor.sh" <<'EOF'
+#!/bin/bash
+SCRIPT_VERSION="0.8.0"
+EOF
+	chmod +x "${TEST_DIR}/source/vpn-monitor.sh"
+
+	load helpers/config
+	create_test_config "${TEST_DIR}/source/vpn-monitor.conf" \
+		'LOCATION_TEST_EXTERNAL="203.0.113.10"' \
+		'LOCATION_TEST_INTERNAL="192.0.2.1"' \
+		'ENABLE_MONITOR_WRAPPER=1' \
+		'MONITOR_INTERVAL=30'
+
+	run bash "$test_install" --dev --silent
+	assert_success
+	run grep -c "vpn-monitor" <(crontab -l)
+	assert_output 1
+
+	run bash "$test_install" --dev --silent
+	assert_success
+	run grep -c "vpn-monitor" <(crontab -l)
+	assert_output 1
+
+	local key_count
+	key_count=$(grep -c '^ENABLE_MONITOR_WRAPPER=' "${TEST_DIR}/vpn-monitor/vpn-monitor.conf" || true)
+	assert_equal "$key_count" 1
+}
+
+# bats test_tags=category:unit
+@test "install.sh installs vpn-monitor-control.sh and initializes operating mode" {
+	cd "$TEST_DIR"
+
+	local test_install
+	test_install=$(setup_dev_install "$INSTALL_SCRIPT" --with-control)
+
+	run bash "$test_install" --dev --silent --no-cron
+	assert_success
+
+	local install_dir="${TEST_DIR}/vpn-monitor"
+	assert_file_exist "${install_dir}/vpn-monitor-control.sh"
+	assert_file_executable "${install_dir}/vpn-monitor-control.sh"
+	assert_file_exist "${install_dir}/state/operating_mode"
+	run grep "^mode=observe-only" "${install_dir}/state/operating_mode"
+	assert_success
 }

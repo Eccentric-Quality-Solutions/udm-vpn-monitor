@@ -3,8 +3,10 @@
 # UDM Utility Availability Checker
 # Checks whether required Linux utilities are available on the system
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
+
+set -euo pipefail
 
 # Colors for output
 RED='\033[0;31m'
@@ -66,9 +68,6 @@ check_utility() {
 # Iterates through the list of utilities and checks their availability.
 # Prints results with color coding: green for available, red for missing.
 # Provides a summary at the end.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: All utilities are available

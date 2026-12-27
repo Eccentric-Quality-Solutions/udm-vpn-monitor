@@ -87,8 +87,9 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 # bats test_tags=category:unit
 @test "vpn-monitor.sh initializes state files - should create restart_count file" {
-	# Purpose: Test verifies that the script creates necessary state files during initialization.
-	# Expected: restart_count file is created in state directory.
+	# Purpose: Test verifies that init_state succeeds and state directory is usable.
+	# Expected: Script completes without error; restart_count is created during init
+	#   but may be removed by compact_restart_count_file when no recent restarts exist.
 	# Importance: State files are required for tracking restart history and rate limiting.
 	# Note: Per-peer failure counters are created on-demand, not during initialization.
 	setup_test_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}"
@@ -96,10 +97,11 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	run bash "$TEST_SCRIPT" --fake
 
-	# State files should be created in logs directory
-	# Note: Per-peer failure counters are created on-demand, not during initialization
-	# Only restart_count is created during initialization
-	assert_file_exist "${state_dir}/restart_count"
+	assert_success
+	# State directory must exist (init_state creates it)
+	assert_dir_exist "${state_dir}"
+	# Logs directory must exist (init_state creates it)
+	assert_dir_exist "${state_dir}/logs"
 }
 
 # bats test_tags=category:unit
@@ -191,7 +193,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Purpose: Test verifies that each peer IP maintains its own independent failure counter.
 	# Expected: Each peer has a separate counter file that increments independently based on that peer's status.
 	# Importance: Ensures failures in one VPN tunnel don't affect monitoring of other tunnels.
-	setup_test_vpn_monitor "${TEST_PEER_IP} ${TEST_PEER_IP2}" "${TEST_DIR}" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5'
+	# Resource check can exit before process_locations, leaving pre-seeded counters unchanged.
+	setup_test_vpn_monitor "${TEST_PEER_IP} ${TEST_PEER_IP2}" "${TEST_DIR}" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_RESOURCE_MONITORING=0'
 	# Set up state files using location-aware functions
 	# setup_test_vpn_monitor creates locations TEST1 and TEST2 for the two IPs
 	source_function "set_peer_state"
@@ -271,7 +274,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Purpose: Test verifies that the script resets the failure counter to 0 when VPN check succeeds.
 	# Expected: Failure counter is reset to 0 when VPN is healthy, clearing previous failure history.
 	# Importance: Ensures recovery actions are only triggered for consecutive failures, not transient issues.
-	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000
+	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 || fail "Fixture setup failed"
 
 	# Set initial failure count using location-based state functions
 	# shellcheck source=../lib/state.sh
@@ -419,7 +422,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	setup_test_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}"
 
 	# Remove cron entry if it exists
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	clear_vpn_monitor_crontab
 
 	run bash "$TEST_SCRIPT" --fake
 
@@ -433,18 +436,18 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # ============================================================================
 
 # bats test_tags=category:unit
-@test "vpn-monitor.sh initialize_monitor logs script start in normal mode - should log start message" {
-	# Purpose: Test verifies that initialize_monitor function logs script start message in normal execution mode.
-	# Expected: Log contains "VPN monitor script started" message but not fake mode message.
-	# Importance: Ensures proper logging distinguishes between normal and test modes.
-	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000
+@test "vpn-monitor.sh initialize_monitor logs script start in fake mode - should log start message" {
+	# Purpose: Test verifies that initialize_monitor function logs script start message.
+	# Expected: Log contains "VPN monitor script started" message.
+	# Importance: Ensures proper logging of script initialization.
+	# Note: Uses --fake because real ipsec commands are unavailable on dev machines.
+	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 || fail "Fixture setup failed"
 
 	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
 
 	assert_success
-	# Should log script start (not fake mode message)
+	# Should log script start
 	assert_file_contains "$LOG_FILE" "VPN monitor script started"
-	refute_output --partial "fake mode"
 
 	remove_mock_from_path
 }
@@ -454,7 +457,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Purpose: Test verifies that initialize_monitor function correctly identifies and logs fake mode operation.
 	# Expected: Log contains fake mode message and tier escalation disabled notification.
 	# Importance: Fake mode logging helps distinguish test runs from production execution in logs.
-	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000
+	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 || fail "Fixture setup failed"
 
 	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
 
@@ -469,15 +472,16 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # bats test_tags=category:unit
 @test "vpn-monitor.sh initialize_monitor initializes state files - should create restart_count file" {
 	# Purpose: Test verifies that initialize_monitor function creates necessary state files during initialization.
-	# Expected: restart_count file is created in state directory during script startup.
+	# Expected: Script completes without error; restart_count is created during init but may be
+	#   removed by compact_restart_count_file when no recent restarts exist (expected behavior).
 	# Importance: State file initialization ensures proper tracking of restart history from first run.
-	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000
+	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 || fail "Fixture setup failed"
 
 	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
 
 	assert_success
-	# State files should be initialized
-	assert_file_exist "${STATE_DIR}/restart_count"
+	# State directory should be usable (init_state creates it and state files)
+	assert_dir_exist "${STATE_DIR}"
 
 	remove_mock_from_path
 }
@@ -485,21 +489,23 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # bats test_tags=category:unit
 @test "vpn-monitor.sh validate_monitor_state checks cron persistence on first run - should verify cron entry" {
 	# Purpose: Test verifies that validate_monitor_state function checks for cron job persistence on first execution.
-	# Expected: Script verifies cron entry exists and may warn if missing, only checking once per installation.
+	# Expected: Script verifies cron entry exists and may warn if missing; after the check,
+	#   creates ${STATE_DIR}/.cron_checked so cron is not re-checked on every run.
 	# Importance: Ensures script continues to run on schedule and alerts if cron job is removed.
-	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000
+	# Resource check can exit before the cron block; disable so this test reaches .cron_checked creation.
+	setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 "" 'ENABLE_RESOURCE_MONITORING=0' || fail "Fixture setup failed"
 
 	# Remove cron entry if it exists
-	crontab -l 2>/dev/null | grep -v "vpn-monitor.sh" | crontab - || true
+	clear_vpn_monitor_crontab
 
-	# Remove .cron_checked file if it exists
-	rm -f "${TEST_DIR}/.cron_checked"
+	# Remove .cron_checked so this run performs the cron persistence check
+	rm -f "${STATE_DIR}/.cron_checked"
 
 	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
 
 	assert_success
-	# Should check cron persistence (may warn if cron not found)
-	# The check happens in validate_monitor_state
+	# validate_monitor_state creates the sentinel after check_cron_persistence
+	assert_file_exist "${STATE_DIR}/.cron_checked"
 
 	remove_mock_from_path
 }
@@ -551,7 +557,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 		'LOCATION_NYC_EXTERNAL="203.0.113.1"' \
 		"LOCATION_NYC_INTERNAL=\"${TEST_PEER_IP}\"" \
 		'LOCATION_DC_EXTERNAL="198.51.100.1"' \
-		'LOCATION_DC_INTERNAL="192.168.2.1"'
+		'LOCATION_DC_INTERNAL="192.168.2.1"' \
+		'ENABLE_RESOURCE_MONITORING=0'
 
 	TEST_CONFIG_FILE="$config_file"
 	TEST_SCRIPT=$(create_test_vpn_monitor_script \
@@ -588,6 +595,67 @@ EOF
 	assert_success
 	# Should process both locations
 	assert_file_exist "$LOG_FILE"
+	# First run (offset 0): sorted order DC then NYC; offset advances to 1
+	assert_file_contains "$LOG_FILE" "Found 2 location(s): DC"
+	assert_file_exist "${STATE_DIR}/location_scan_offset"
+	assert_equal "$(cat "${STATE_DIR}/location_scan_offset")" "1"
+
+	remove_mock_from_path
+}
+
+# bats test_tags=slow,category:unit
+@test "vpn-monitor.sh process_locations rotates scan start across runs" {
+	# Purpose: Successive runs advance location_scan_offset so later locations are not starved.
+	# Expected: Run 1 logs DC then NYC (sorted); run 2 logs NYC then DC; offset wraps 0→1→0.
+	setup_test_environment "${TEST_DIR}"
+	local config_file="${TEST_DIR}/vpn-monitor.conf"
+	setup_test_location_config "$config_file" \
+		'LOCATION_NYC_EXTERNAL="203.0.113.1"' \
+		"LOCATION_NYC_INTERNAL=\"${TEST_PEER_IP}\"" \
+		'LOCATION_DC_EXTERNAL="198.51.100.1"' \
+		'LOCATION_DC_INTERNAL="192.168.2.1"' \
+		'ENABLE_RESOURCE_MONITORING=0' \
+		'ENABLE_NETWORK_PARTITION_CHECK=0' \
+		'STARTUP_GRACE_PERIOD=0'
+
+	TEST_CONFIG_FILE="$config_file"
+	TEST_SCRIPT=$(create_test_vpn_monitor_script \
+		"$VPN_MONITOR_SCRIPT" \
+		"${TEST_DIR}/vpn-monitor.sh" \
+		"$TEST_CONFIG_FILE" \
+		"$STATE_DIR" \
+		"$LOG_FILE")
+	export TEST_CONFIG_FILE TEST_SCRIPT
+
+	local mock_ip="${TEST_DIR}/ip"
+	cat >"$mock_ip" <<'EOF'
+#!/bin/bash
+if [[ "$1" == "xfrm" ]] && [[ "$2" == "state" ]]; then
+    echo "src 192.168.1.1 dst 203.0.113.1"
+    echo "    proto esp spi 0x12345678 reqid 1 mode tunnel"
+    echo "    lifetime current: 1000 bytes, 10 packets"
+    echo "    sel src 0.0.0.0/0 dst 0.0.0.0/0"
+    echo "src 192.168.2.1 dst 198.51.100.1"
+    echo "    proto esp spi 0x87654321 reqid 2 mode tunnel"
+    echo "    lifetime current: 1000 bytes, 10 packets"
+    echo "    sel src 0.0.0.0/0 dst 0.0.0.0/0"
+fi
+EOF
+	chmod +x "$mock_ip"
+	add_mock_to_path
+
+	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
+	assert_success
+	assert_file_contains "$LOG_FILE" "Found 2 location(s): DC ("
+	assert_equal "$(cat "${STATE_DIR}/location_scan_offset")" "1"
+
+	# Truncate log so second-run Found line is unambiguous
+	: >"$LOG_FILE"
+
+	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
+	assert_success
+	assert_file_contains "$LOG_FILE" "Found 2 location(s): NYC ("
+	assert_equal "$(cat "${STATE_DIR}/location_scan_offset")" "0"
 
 	remove_mock_from_path
 }

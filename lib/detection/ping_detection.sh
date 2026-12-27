@@ -3,7 +3,7 @@
 # Ping detection functions for UDM VPN Monitor
 # Handles ping-based connectivity checks (single and multiple IPs)
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # shellcheck source=lib/constants.sh
@@ -19,6 +19,7 @@ if ! source "${LIB_DIR}/constants.sh" 2>/dev/null; then
 	[[ -z "${MAX_IPV4_OCTET:-}" ]] && readonly MAX_IPV4_OCTET=255
 	[[ -z "${IPV4_OCTET_COUNT:-}" ]] && readonly IPV4_OCTET_COUNT=4
 	[[ -z "${IPV4_CIDR_SINGLE_HOST:-}" ]] && readonly IPV4_CIDR_SINGLE_HOST=32
+	[[ -z "${DEFAULT_LAN_INTERFACE:-}" ]] && readonly DEFAULT_LAN_INTERFACE=br0
 	[[ -z "${PING_PACKET_LOSS_THRESHOLD:-}" ]] && readonly PING_PACKET_LOSS_THRESHOLD=100
 	[[ -z "${PING_SUCCESS_THRESHOLD:-}" ]] && readonly PING_SUCCESS_THRESHOLD=0.3
 	[[ -z "${XFRM_OUTPUT_CONTEXT_LINES:-}" ]] && readonly XFRM_OUTPUT_CONTEXT_LINES=10
@@ -56,7 +57,7 @@ source "${LIB_DIR}/detection/network_validation.sh"
 #   Uses PING_SUMMARY_INTERVAL_MINUTES from config (default: 7 minutes)
 #
 # Note:
-#   Requires STATE_DIR, SECONDS_PER_MINUTE, PING_SUMMARY_INTERVAL_MINUTES, get_unix_timestamp, log_message, and ensure_file_exists
+#   Requires STATE_DIR, SECONDS_PER_MINUTE, PING_SUMMARY_INTERVAL_MINUTES, get_unix_timestamp, log_message, ensure_file_exists, atomic_write_state_file_or_warn, read_unix_timestamp_from_file, read_counter_file, and summary_interval_is_due
 log_ping_summary_if_due() {
 	local target_ip="$1"
 	local local_ip="${2:-}"
@@ -82,28 +83,18 @@ log_ping_summary_if_due() {
 	ensure_file_exists "$last_time_file" "0" 2>/dev/null || return 0
 	ensure_file_exists "$count_file" "0" 2>/dev/null || return 0
 
-	# Read last summary time and current count
-	# Check readability before reading to prevent hangs on unreadable files
+	# Read last summary time (validated digits; unreadable/non-numeric -> 0)
 	local last_time
-	if file_exists_and_readable "$last_time_file"; then
-		last_time=$(cat "$last_time_file" 2>/dev/null || echo "0")
-	else
-		last_time="0"
-	fi
+	last_time=$(read_unix_timestamp_from_file "$last_time_file")
 	local ping_count
 	ping_count=$(read_counter_file "$count_file")
 
 	# Increment ping count
 	ping_count=$((ping_count + 1))
 	# Use atomic write for state file (per ADR-0012)
-	if ! atomic_write_file "$count_file" "$ping_count"; then
-		log_message "WARNING" "SYSTEM" "State write failed (STATE_DIR may be read-only): $count_file"
-	fi
+	atomic_write_state_file_or_warn "$count_file" "$ping_count"
 
-	# Check if configured interval has elapsed since last summary
-	local time_since_last=$((current_time - last_time))
-
-	if [[ $time_since_last -ge $summary_interval_seconds ]] || [[ $last_time -eq 0 ]]; then
+	if summary_interval_is_due "$current_time" "$last_time" "$summary_interval_seconds"; then
 		# Time to log summary
 		if [[ $ping_count -gt 0 ]]; then
 			local source_info=""
@@ -112,12 +103,8 @@ log_ping_summary_if_due() {
 		fi
 
 		# Reset count and update last time (use atomic writes per ADR-0012)
-		if ! atomic_write_file "$count_file" "0"; then
-			log_message "WARNING" "SYSTEM" "State write failed (STATE_DIR may be read-only): $count_file"
-		fi
-		if ! atomic_write_file "$last_time_file" "$current_time"; then
-			log_message "WARNING" "SYSTEM" "State write failed (STATE_DIR may be read-only): $last_time_file"
-		fi
+		atomic_write_state_file_or_warn "$count_file" "0"
+		atomic_write_state_file_or_warn "$last_time_file" "$current_time"
 	fi
 
 	return 0
@@ -202,8 +189,9 @@ build_ping_command() {
 # Check ping connectivity to target IP
 #
 # Performs a ping connectivity check to the specified target IP address.
-# Optionally uses a local source IP for the ping. Manages routes on br0 interface
-# if local_ip is provided. Supports both IPv4 and IPv6 addresses.
+# Optionally uses a local source IP for the ping. Ensures LOCAL_UDM_IP is on the
+# default LAN interface (DEFAULT_LAN_INTERFACE, typically br0) if local_ip is provided.
+# Supports both IPv4 and IPv6 addresses.
 #
 # Arguments:
 #   $1: Target IP address to ping (required)
@@ -215,8 +203,13 @@ build_ping_command() {
 #   1: Ping failed (packet loss above threshold, command error, or timeout)
 #
 # Side effects:
-#   - Adds route to br0 interface if local_ip provided and route doesn't exist
+#   - Adds /32 on default LAN interface if local_ip provided and address not present
 #   - Logs ping results at DEBUG/INFO/WARNING levels
+#
+# Note:
+#   Packet loss is computed from "N packets transmitted, M received" when present,
+#   so the result is accurate even when ping reports a bogus percentage (e.g. UDM
+#   reporting 3333%). If that line is missing, the reported % is used and clamped to 0-100.
 check_ping_connectivity() {
 	local target_ip="$1"
 	local local_ip="${2:-}"
@@ -235,14 +228,14 @@ check_ping_connectivity() {
 		return 1
 	fi
 
-	# If local_ip is provided, manage route on br0 before pinging
+	# If local_ip is provided, ensure ping source address on default LAN before pinging
 	if [[ -n "$local_ip" ]]; then
-		# Check if route exists, add if needed. add_route_if_needed may still log "already exists"
-		# if another process (e.g. vpn-keepalive or a concurrent cron run) added it between the two checks.
-		if ! check_route_exists "$local_ip"; then
-			log_message "INFO" "${location_name:-SYSTEM}" "Route not found on br0, attempting to add: $local_ip/${IPV4_CIDR_SINGLE_HOST}"
-			if ! add_route_if_needed "$local_ip"; then
-				handle_error "WARNING" "${location_name:-SYSTEM}" "Failed to add route for ping check, continuing anyway"
+		# add_local_ip_to_default_lan_if_needed may still log "already on" if another process
+		# (e.g. vpn-keepalive or a concurrent cron run) added it between the two checks.
+		if ! check_local_ip_on_default_lan "$local_ip"; then
+			log_message "INFO" "${location_name:-SYSTEM}" "Ping source IP not on default LAN (${DEFAULT_LAN_INTERFACE:-br0}), attempting to add: $local_ip/${IPV4_CIDR_SINGLE_HOST}"
+			if ! add_local_ip_to_default_lan_if_needed "$local_ip"; then
+				handle_error "WARNING" "${location_name:-SYSTEM}" "Failed to add ping source address for ping check, continuing anyway"
 				# Continue with ping attempt - it may still work or fail naturally
 			fi
 		fi
@@ -308,10 +301,45 @@ check_ping_connectivity() {
 	fi
 
 	if [[ $ping_success -eq 1 ]]; then
-		# Extract packet loss percentage
+		# Prefer computing packet loss from transmitted/received so we're accurate even when
+		# ping reports a bogus percentage (e.g. UDM reporting 3333% for 3 sent / 0 received).
+		# Format: "N packets transmitted, M received, ..." (e.g. Linux/BusyBox ping -q).
 		local packet_loss
-		if [[ "$ping_result" =~ ([0-9]+)%[[:space:]]+packet[[:space:]]+loss ]]; then
+		# Prefer counts from summary line: "N packets transmitted, M received" (Linux) or
+		# "N packets transmitted, M packets received" (some BusyBox/inetutils builds). Ignore
+		# bogus % packet loss on the same line (e.g. 3333% when 3 sent, 0 received).
+		if [[ "$ping_result" =~ ([0-9]+)[[:space:]]+packets[[:space:]]+transmitted,[[:space:]]+([0-9]+)[[:space:]]+received ]]; then
+			local transmitted="${BASH_REMATCH[1]}"
+			local received="${BASH_REMATCH[2]}"
+			if [[ "$transmitted" -gt 0 ]]; then
+				local lost=$((transmitted - received))
+				# Integer percentage: (lost * 100) / transmitted
+				packet_loss=$((lost * 100 / transmitted))
+				# Clamp to 0-100 (paranoia; math should already be in range)
+				[[ "$packet_loss" -lt 0 ]] && packet_loss=0
+				[[ "$packet_loss" -gt 100 ]] && packet_loss=100
+			else
+				packet_loss="0"
+			fi
+		elif [[ "$ping_result" =~ ([0-9]+)[[:space:]]+packets[[:space:]]+transmitted,[[:space:]]+([0-9]+)[[:space:]]+packets[[:space:]]+received ]]; then
+			local transmitted="${BASH_REMATCH[1]}"
+			local received="${BASH_REMATCH[2]}"
+			if [[ "$transmitted" -gt 0 ]]; then
+				local lost=$((transmitted - received))
+				packet_loss=$((lost * 100 / transmitted))
+				[[ "$packet_loss" -lt 0 ]] && packet_loss=0
+				[[ "$packet_loss" -gt 100 ]] && packet_loss=100
+			else
+				packet_loss="0"
+			fi
+		elif [[ "$ping_result" =~ ([0-9]+)%[[:space:]]+packet[[:space:]]+loss ]]; then
+			# Fallback: use reported percentage (e.g. if format differs), clamp to 0-100
 			packet_loss="${BASH_REMATCH[1]}"
+			if [[ -z "$packet_loss" ]] || ! is_non_negative_integer "$packet_loss"; then
+				packet_loss="0"
+			elif [[ "$packet_loss" -gt 100 ]]; then
+				packet_loss="100"
+			fi
 		else
 			packet_loss="0"
 		fi
@@ -584,8 +612,8 @@ handle_ping_single_target() {
 
 # Check ping connectivity if enabled (optional check)
 #
-# Performs ping check if enabled. This is informational and doesn't affect
-# the VPN status determination, but provides additional connectivity verification.
+# Performs ping check if enabled for supplemental logging (alternative-route warnings).
+# VPN pass/fail when ping is enabled is determined in check_byte_counters before this runs.
 # Uses provided SA existence state to ensure accurate log messages.
 #
 # Arguments:
@@ -595,7 +623,7 @@ handle_ping_single_target() {
 #   $4: Location name (optional, used for logging)
 #
 # Returns:
-#   0: Always returns 0 (doesn't affect VPN status)
+#   0: Always returns 0
 #
 # Side effects:
 #   - Logs ping check results
@@ -625,7 +653,7 @@ check_ping_optional() {
 		fi
 	fi
 
-	# Perform ping check if enabled (informational, doesn't affect primary_check_passed)
+	# Supplemental logging (e.g. alternative-route warnings); pass/fail set in check_byte_counters when ping enabled
 	# Use internal IP if provided, otherwise fall back to external IP
 	local ping_ip="${internal_peer_ip:-$external_peer_ip}"
 	# Pass SA existence status to check_ping_if_enabled for accurate messaging

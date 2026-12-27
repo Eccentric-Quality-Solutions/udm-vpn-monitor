@@ -84,12 +84,12 @@ run bash "$TEST_SCRIPT" --fake
 
 #### Assertion guidance for fake mode
 
-- Use `assert_failure` when the test is about detecting execution-blocking errors (validation failures, required route setup failures, permission issues). Fake mode should still fail so tests prove the error blocks execution.
+- Use `assert_failure` when the test is about detecting execution-blocking errors (validation failures, required default LAN ping source setup failures, permission issues). Fake mode should still fail so tests prove the error blocks execution.
 - Use `assert_success` plus log assertions when the test is about error logging/formatting for parsing or setup errors that we only need to observe (e.g., config parse errors, directory creation failures). Fake mode should exit `0` so the test can inspect logs.
 
 | Error under test | Fake mode assertion | Why |
 |------------------|---------------------|-----|
-| Validation or route setup failure | `assert_failure` | Prove we fail fast even in fake mode |
+| Validation or default LAN ping source setup failure | `assert_failure` | Prove we fail fast even in fake mode |
 | Permission/state file errors | `assert_failure` | Blocking condition must fail the run |
 | Config parse / malformed input | `assert_success` + log check | Focus on log format/content |
 | Directory creation/log path issues | `assert_success` + log check | Need to inspect logged error formatting |
@@ -966,11 +966,11 @@ echo "      1000(bytes), 10(packets)"
 
 **When to use**: Any test that sets `ENABLE_PING_CHECK=1` and `LOCAL_UDM_IP` in the configuration.
 
-**Why this is required**: The `setup_routes_if_needed()` function is called during `validate_config()`. It checks if routes exist using `ip addr show br0` and adds them using `ip addr add` if needed. If these commands aren't mocked, tests will fail during config validation with route setup errors.
+**Why this is required**: The `ensure_default_lan_local_ip_for_ping()` function is called during `validate_config()`. It checks if `LOCAL_UDM_IP` is on the default LAN interface (`DEFAULT_LAN_INTERFACE`, typically `br0`) using `ip addr show` and adds a `/32` with `ip addr add` if needed. If these commands aren't mocked, tests will fail during config validation.
 
 **Standard Pattern**:
 ```bash
-# ✅ CORRECT: Mock route setup commands
+# ✅ CORRECT: Mock default LAN / `ip addr` commands for ping source setup
 local mock_ip="${TEST_DIR}/ip"
 cat >"$mock_ip" <<'EOF'
 #!/bin/bash
@@ -1013,7 +1013,7 @@ EOF
 chmod +x "$mock_ip"
 ```
 
-**Note**: Both patterns work because `check_route_exists()` uses `ip addr show br0 2>/dev/null | grep -q "inet ${local_ip}/"`. If the command exits with 1, the pipe fails and the function returns 1. If it exits with 0 but outputs something without the target IP, the grep fails and the function also returns 1.
+**Note**: Both patterns work because `check_local_ip_on_default_lan()` uses `ip addr show <DEFAULT_LAN_INTERFACE> 2>/dev/null | grep -q "inet ${local_ip}/"`. If the command exits with 1, the pipe fails and the function returns 1. If it exits with 0 but outputs something without the target IP, the grep fails and the function also returns 1.
 - `mock_ip_vpn_down()` - handles both formats
 - `mock_ip_xfrm_empty()` - handles both formats
 - `mock_ip_xfrm_with_incrementing_bytes()` - handles both formats
@@ -1751,25 +1751,17 @@ mock_ipsec_status 0 "Connections:
 **Pattern**: Use appropriate config setup helper for your test type
 
 **When to use**:
-- `setup_test_config()` - For legacy EXTERNAL_PEER_IPS format
 - `setup_test_location_config()` - For location-based config format
-- `setup_test_config_with_recovery_disabled()` - When recovery actions should be disabled
 - `setup_location_config_and_load()` - After creating location config, to load it
 
 **Example**:
 ```bash
-# Legacy format
-setup_test_config "${TEST_DIR}/vpn-monitor.conf" "192.168.1.1" 'TIER1_THRESHOLD=1'
-
 # Location-based format
 local config_file="${TEST_DIR}/vpn-monitor.conf"
 setup_test_location_config "$config_file" \
     'LOCATION_NYC_EXTERNAL="203.0.113.1"' \
     'LOCATION_NYC_INTERNAL="192.168.1.1"'
 setup_location_config_and_load "$config_file"
-
-# With recovery disabled
-setup_test_config_with_recovery_disabled "${TEST_DIR}/vpn-monitor.conf" "192.168.1.1"
 ```
 
 **Standard**:
@@ -2632,11 +2624,6 @@ Creates a location-based config file with common test settings.
 
 **Usage**: Call to create config file, then use `setup_location_config_and_load()` to load it.
 
-### `setup_test_config(config_file, peer_ips, ...)`
-Creates a legacy-format config file with EXTERNAL_PEER_IPS.
-
-**Usage**: For tests using legacy configuration format.
-
 ### `setup_test_vpn_monitor(peer_ips, state_dir, ...)`
 Sets up complete VPN monitor test environment (config, script, environment variables).
 
@@ -2834,50 +2821,47 @@ The test suite includes comprehensive tests for critical paths and error handlin
 
 ### Test Categories
 
-**1. Lockfile Management** (`test_lockfile.sh` - 18 tests)
+**1. Lockfile Management** (`test_lockfile.sh`)
 Tests lockfile cleanup, error handling, race conditions, and edge cases.
 
-**2. Configuration Loading and Validation** (`test_config.sh` and split files - 120 tests total)
+**2. Configuration Loading and Validation** (`test_config.sh` and split `test_config_*.sh` files)
 Tests configuration file error handling, security, validation, location-based configuration, and edge cases.
 
-**3. VPN Status Detection** (`test_detection.sh` and split files - 105 tests total)
+**3. VPN Status Detection** (`test_detection.sh` and split `test_detection_*.sh` files)
 Tests VPN detection edge cases, byte counter handling, fallback mechanisms, network partitions, rekey detection, and XFRM edge cases.
 
-**4. Recovery Actions** (`test_recovery.sh` and split files - 51 tests total)
+**4. Recovery Actions** (`test_recovery.sh` and split `test_recovery_*.sh` files)
 Tests recovery action execution, error handling, tier-based recovery, rate limiting, and partial failures.
 
-**5. State and File Management** (`test_state.sh`, `test_state_concurrent_updates.sh`, and `test_state_location.sh` - 56 tests total)
+**5. State and File Management** (`test_state.sh`, `test_state_concurrent_updates.sh`, `test_state_location.sh`, and related state tests)
 Tests state file handling, permissions, corruption, concurrent updates, location-based state management, and edge cases.
 
-**6. Logging** (`test_logging.sh` - 8 tests)
+**6. Logging** (`test_logging.sh`)
 Tests logging failure scenarios and error handling.
 
-**7. Connection Management** (`test_connection.sh` - 8 tests)
+**7. Connection Management** (`test_connection.sh`)
 Tests connection name discovery, caching, and edge cases.
 
-**8. Error Handling** (`test_errors.sh` - 3 tests)
+**8. Error Handling** (`test_errors.sh`)
 Tests error handling during critical operations.
 
-**9. Main Execution** (`test_main.sh` - 25 tests)
+**9. Main Execution** (`test_main.sh`)
 Tests main execution edge cases and error scenarios.
 
-**10. Rapid State Changes** (`test_rapid_state_changes.sh` - 6 tests)
+**10. Rapid State Changes** (`test_rapid_state_changes.sh`)
 Tests handling of rapid state changes and race conditions.
 
 ### Test Statistics
 
-- **Total High-Risk Tests**: ~222 tests across multiple files (marked as slow tests)
-- **Test Categories**: 10 main categories
+- **Slow / high-risk file set (default exclusion)**: ~304 tests in a **fixed list of long-running monolith files** omitted by default `./tests/run_tests.sh` (see `filter_test_files()` in `tests/run_tests.sh`): `test_config.sh`, `test_detection.sh`, `test_recovery.sh`, `test_state.sh`, `test_lockfile.sh`, `test_integration.sh`, `test_main.sh`. High-risk but fast files (`test_errors.sh`, `test_logging.sh`, `test_connection.sh`) run in the default fast set.
+- **Tags**: Tests may also declare `category:high-risk` (and related tags) for `--filter-tags`; that is separate from the default slow file list
 - **Focus Areas**: Critical error handling, edge cases, security, race conditions, resource management
 
 ### CI Integration
 
-The high-risk tests are automatically included in CI when `RUN_SLOW_TESTS=1` is set because:
-1. `run_tests.sh` automatically discovers all `test_*.sh` files
-2. High-risk test files are marked as slow tests
-3. CI runs `./tests/run_tests.sh --slow` which includes all test files
+CI runs the full suite (including the slow file set) because it invokes `./tests/run_tests.sh` with slow tests enabled (for example `RUN_SLOW_TESTS=1` / `--slow`—see `.github/workflows/tests.yml`). Locally, the same files are skipped unless you pass `--slow`.
 
-For more information on test coverage gaps, see [TEST_COVERAGE_GAPS.md](../TEST_COVERAGE_GAPS.md).
+For coverage goals and gap tracking, see [Test Coverage](TEST_PATTERNS.md#test-coverage) in this document.
 
 ## Individual Script Test Coverage
 
@@ -3190,9 +3174,8 @@ xfrm_state="${xfrm_state//reqid 1/reqid 2}"
 **Standard**:
 - Use `ENABLE_NETWORK_PARTITION_CHECK=0` when testing recovery actions, rate limiting, or any functionality that requires VPN checks to execute
 - Keep network partition check enabled when testing the partition detection mechanism itself
-- Note: `setup_test_location_config()` and `setup_vpn_at_tier_fixture()` already disable network partition check by default, but `create_test_config()` does not set defaults - you must explicitly disable it
-
-**Related**: See tests that use `create_test_config()` directly - they must explicitly set `ENABLE_NETWORK_PARTITION_CHECK=0` if they test recovery actions.
+- `setup_test_environment()` pre-touches `.last_run_timestamp` so production startup grace does not run on every isolated test; grace-period tests remove or backdate that file (or set `TEST_SIMULATE_FIRST_RUN=1` before setup)
+- `setup_test_location_config()` and `create_test_config()` set fast defaults: `STARTUP_GRACE_PERIOD=0`, `ENABLE_NETWORK_PARTITION_CHECK=0`, `ENABLE_PING_CHECK=0` (override with `=1` when testing ping or partition). Hand-written configs should use `write_test_config_fast_defaults()` first or include those keys explicitly
 
 ### 28. Complex XFRM State Mock Helpers
 
@@ -3397,7 +3380,7 @@ EOF
 
 - Old pattern `NO_ESCALATE=1; export NO_ESCALATE` → Use `enable_fake_mode()`
 - Old pattern manual CONFIG_FILE setup → Use `setup_location_config_and_load()`
-- Old pattern manual config creation → Use `setup_test_location_config()` or `setup_test_config()`
+- Old pattern manual config creation → Use `setup_test_location_config()`
 - Old pattern manual mock setup → Use `setup_mock_vpn_environment()` or fixtures
 - Old pattern missing cleanup → Always use `remove_mock_from_path()`
 - Old pattern manual location name extraction → Use `get_failure_counter_path_for_location_var()` or `get_location_name_from_config_var()`

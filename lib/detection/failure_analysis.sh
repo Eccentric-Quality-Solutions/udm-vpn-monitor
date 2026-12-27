@@ -3,7 +3,7 @@
 # Failure analysis functions for UDM VPN Monitor
 # Handles failure type classification and VPN status determination
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # shellcheck source=lib/constants.sh
@@ -179,7 +179,7 @@ check_routing_issue_for_failure_type() {
 	local has_routing_issue=0
 
 	# Check byte counters using abstraction layer (peer IP is available)
-	if [[ -n "$current_bytes" ]] && [[ "$current_bytes" =~ ^[0-9]+$ ]]; then
+	if [[ -n "$current_bytes" ]] && is_non_negative_integer "$current_bytes"; then
 		byte_counters_available=1
 		local last_bytes
 		last_bytes=$(get_peer_state "$location_name" "$external_peer_ip" "last_bytes" "0")
@@ -468,9 +468,9 @@ detect_failure_type() {
 
 	# Unable to determine failure type (fallback)
 	# This should be unreachable in normal operation since:
-	#   - If ipsec_phase2_up=0, we return "tunnel_down" at line 380
-	#   - If ipsec_phase2_up=1, we enter the elif block at line 382 and return one of:
-	#     "rekey" (line 414), "routing_issue" (line 429), or "unknown" (line 444 or 471)
+	#   - If ipsec_phase2_up=0, we return "tunnel_down" in that branch
+	#   - If ipsec_phase2_up=1, the Phase-2-up branch returns "rekey", "routing_issue", or
+	#     "unknown" without falling through to this point
 	# This fallback exists as a defensive guard for unexpected code paths (e.g., if
 	# check_sa_existence_for_failure_type() has a bug or ipsec_phase2_up is corrupted).
 	# If this code is reached, it indicates a logic error that should be investigated.
@@ -610,9 +610,17 @@ determine_vpn_status() {
 			handle_error "WARNING" "$location_name" "VPN failure type: Tunnel down (no Phase 2 SA found) for $ip_display"
 			;;
 		"routing_issue")
-			# Ping failed or byte counters indicate no traffic: treat as VPN failed (count toward threshold)
-			handle_error "WARNING" "$location_name" "VPN failure type: Routing issue (tunnel established but traffic not flowing) for $ip_display"
-			primary_check_passed=0
+			if [[ $primary_check_passed -eq 0 ]]; then
+				# Primary check already failed — routing issue confirms the failure type
+				handle_error "WARNING" "$location_name" "VPN failure type: Routing issue (tunnel established but traffic not flowing) for $ip_display"
+				# primary_check_passed remains 0
+			else
+				# Primary check passed (e.g., idle tunnel confirmed healthy via ping in
+				# check_byte_counters). Failure analysis detected static/decreased bytes
+				# but the primary check is authoritative — it used both bytes AND ping.
+				# Log for diagnostics but do NOT override the primary verdict.
+				log_message "DEBUG" "$location_name" "Failure analysis detected routing_issue for $ip_display but primary check passed (idle tunnel or ping confirmed health) — not overriding"
+			fi
 			;;
 		*)
 			# "unknown" failure type
@@ -841,9 +849,13 @@ check_vpn_status() {
 	# Update last_bytes after failure type detection when primary passed via xfrm (not ipsec fallback)
 	if [[ $xfrm_primary_passed -eq 1 ]] && [[ $primary_before_failure_type -eq 1 ]] && [[ -n "$xfrm_output" ]]; then
 		local current_bytes
-		if current_bytes=$(extract_byte_counter "$xfrm_output" 2>/dev/null) && [[ -n "$current_bytes" ]] && [[ "$current_bytes" =~ ^[0-9]+$ ]]; then
+		if current_bytes=$(extract_byte_counter "$xfrm_output" 2>/dev/null) && [[ -n "$current_bytes" ]] && is_non_negative_integer "$current_bytes"; then
+			local prev_bytes
+			prev_bytes=$(get_peer_state "$location_name" "$external_peer_ip" "last_bytes" "0")
 			set_peer_state "$location_name" "$external_peer_ip" "last_bytes" "$current_bytes" || true
-			if [[ "$current_bytes" -gt 0 ]]; then
+			# Only clear idle_detected when bytes are actively increasing (traffic flowing).
+			# Static bytes (current == previous) means tunnel is still idle — preserve the state.
+			if [[ "$current_bytes" -gt 0 ]] && [[ "$current_bytes" -gt "$prev_bytes" ]]; then
 				delete_peer_state "$location_name" "$external_peer_ip" "idle_detected" || true
 			fi
 		fi

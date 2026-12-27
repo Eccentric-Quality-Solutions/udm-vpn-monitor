@@ -10,13 +10,21 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 set -euo pipefail
 
 # Get script directory (install dir when deployed)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${SCRIPT_DIR}/lib/common.sh"
+# shellcheck source=lib/logging.sh
+source "${SCRIPT_DIR}/lib/logging.sh"
+# shellcheck source=lib/config/config_loading.sh
+source "${SCRIPT_DIR}/lib/config/config_loading.sh"
+# shellcheck source=lib/control/operating_mode.sh
+source "${SCRIPT_DIR}/lib/control/operating_mode.sh"
 MONITOR_SCRIPT="${SCRIPT_DIR}/vpn-monitor.sh"
 CONFIG_FILE="${SCRIPT_DIR}/vpn-monitor.conf"
 STATE_DIR="${SCRIPT_DIR}/state"
@@ -26,11 +34,9 @@ PIDFILE="${STATE_DIR}/vpn-monitor-wrapper.pid"
 
 # Read MONITOR_INTERVAL from config (default: 20 seconds)
 #
-# Parses vpn-monitor.conf for MONITOR_INTERVAL, clamping to 10-60 second range.
-# Range: 10-60 seconds per docs/research/SUB_MINUTE_EXECUTION_OPTIONS.md
-#
-# Arguments:
-#   None
+# Uses get_config_var_value_from_file for MONITOR_INTERVAL (last assignment wins;
+# quoted values and trailing comments supported). Clamps to 10-60 second range.
+# Range: 10-60 seconds per ADR-0032
 #
 # Returns:
 #   0: Always succeeds
@@ -41,42 +47,60 @@ get_monitor_interval() {
 	local interval=20
 	if [[ -f "$CONFIG_FILE" ]]; then
 		local val
-		val=$(grep "^MONITOR_INTERVAL=" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'" || true)
-		if [[ -n "$val" ]] && [[ "$val" =~ ^[0-9]+$ ]]; then
-			interval="$val"
-			# Clamp to valid range
-			[[ $interval -lt 10 ]] && interval=10
-			[[ $interval -gt 60 ]] && interval=60
+		if val=$(get_config_var_value_from_file "$CONFIG_FILE" "MONITOR_INTERVAL" 2>/dev/null); then
+			if [[ -n "$val" ]] && is_non_negative_integer "$val"; then
+				interval="$val"
+				# Clamp to valid range
+				[[ $interval -lt 10 ]] && interval=10
+				[[ $interval -gt 60 ]] && interval=60
+			fi
 		fi
 	fi
 	echo "$interval"
 }
 
-# Check if wrapper is already running
+# Acquire exclusive lock to prevent concurrent wrapper instances
 #
-# Arguments:
-#   None
+# Uses flock (preferred) or mkdir (fallback) for atomic lock acquisition.
+# Eliminates TOCTOU race in the previous is_running/echo PID approach.
 #
 # Returns:
-#   0: Wrapper is running
-#   1: Wrapper is not running
-is_running() {
-	if [[ ! -f "$PIDFILE" ]]; then
-		return 1
+#   0: Lock acquired (caller holds exclusive lock)
+#   1: Another instance holds the lock; caller should exit
+#
+# Side effects:
+#   On success: PIDFILE contains our PID; trap cleans up on exit
+#   On failure: returns 1 (caller exits 0 to avoid cron failures)
+acquire_wrapper_lock() {
+	if command -v flock >/dev/null 2>&1; then
+		exec 9>"$PIDFILE"
+		if ! flock -n 9; then
+			exec 9>&-
+			return 1
+		fi
+		echo "$$" >&9
+		trap 'exec 9>&-; rm -f "$PIDFILE"; exit 0' EXIT INT TERM
+		return 0
 	fi
 
-	local pid
-	pid=$(cat "$PIDFILE" 2>/dev/null || echo "")
-	if [[ -z "$pid" ]]; then
-		rm -f "$PIDFILE"
-		return 1
+	# Fallback: mkdir is atomic on POSIX (only one process can create)
+	local lock_dir="${STATE_DIR}/.wrapper.lock"
+	if ! mkdir "$lock_dir" 2>/dev/null; then
+		# Lock dir exists - check if holder is still running
+		if [[ -f "$PIDFILE" ]]; then
+			local pid
+			pid=$(cat "$PIDFILE" 2>/dev/null || echo "")
+			if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+				return 1
+			fi
+		fi
+		rm -rf "$lock_dir" 2>/dev/null
+		if ! mkdir "$lock_dir" 2>/dev/null; then
+			return 1
+		fi
 	fi
-
-	if ! kill -0 "$pid" 2>/dev/null; then
-		rm -f "$PIDFILE"
-		return 1
-	fi
-
+	echo "$$" >"$PIDFILE"
+	trap 'rm -rf "${STATE_DIR}/.wrapper.lock"; rm -f "$PIDFILE"; exit 0' EXIT INT TERM
 	return 0
 }
 
@@ -87,9 +111,6 @@ is_running() {
 # Monitor stdout/stderr are appended to CRON_LOG. If the monitor exits non-zero,
 # a timestamped line is appended to CRON_LOG so failures are not silent.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   Does not return; exits 0 on SIGINT/SIGTERM
 run_loop() {
@@ -99,15 +120,20 @@ run_loop() {
 	# Ensure directories exist
 	mkdir -p "$STATE_DIR" "$LOGS_DIR"
 
-	# Exit if already running (cron may start us every minute)
-	if is_running; then
+	# Acquire exclusive lock (atomic; prevents concurrent instances)
+	if ! acquire_wrapper_lock; then
 		exit 0
 	fi
 
-	echo "$$" >"$PIDFILE"
-	trap 'rm -f "$PIDFILE"; exit 0' EXIT INT TERM
+	# Stopped/paused modes skip wrapper execution
+	if ! check_operating_mode; then
+		exit 0
+	fi
 
 	while true; do
+		if ! check_operating_mode; then
+			exit 0
+		fi
 		if [[ -x "$MONITOR_SCRIPT" ]]; then
 			local exit_code=0
 			"$MONITOR_SCRIPT" >>"$CRON_LOG" 2>&1 || exit_code=$?

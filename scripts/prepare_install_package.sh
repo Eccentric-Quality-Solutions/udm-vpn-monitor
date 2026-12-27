@@ -62,9 +62,6 @@ TEMP_DIR=$(mktemp -d)
 # This function is registered as an EXIT trap to ensure cleanup happens
 # even if the script exits unexpectedly.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -121,6 +118,7 @@ copy_files_with_validation() {
 MAIN_FILES=(
 	"vpn-monitor.sh"
 	"vpn-monitor-wrapper.sh"
+	"vpn-monitor-control.sh"
 	"vpn-keepalive.sh"
 	"install.sh"
 	"uninstall.sh"
@@ -144,16 +142,29 @@ LIB_FILES=(
 	"lib/recovery.sh"
 	"lib/resources.sh"
 	"lib/state.sh"
+	"lib/control.sh"
 )
 
 # Script files (utility scripts)
 SCRIPT_FILES=(
-	"scripts/migrate-config-to-locations.sh"
-	"scripts/anonymize-logs.sh"
-	"scripts/deploy-registry.sh"
-	"scripts/deploy-to-udm.sh"
-	"scripts/deploy-to-udms.sh"
-	"scripts/deploy-udms.conf.example"
+	"scripts/anonymize/anonymize-all.sh"
+	"scripts/anonymize/anonymize-firewall.sh"
+	"scripts/anonymize/anonymize-ip-rules.sh"
+	"scripts/anonymize/anonymize-ipset.sh"
+	"scripts/anonymize/anonymize-logs.sh"
+	"manage/centralize-logs.sh"
+	"manage/centralize.conf.example"
+	"manage/deploy-registry.sh"
+	"manage/deploy-to-udm.sh"
+	"manage/deploy-to-udms.sh"
+	"manage/deploy-udms.conf.example"
+	"manage/control-remote-udm.sh"
+	"manage/control-udms.conf.example"
+	"manage/uninstall-from-udm.sh"
+	"manage/uninstall-from-udms.sh"
+	"manage/status-udms.sh"
+	"manage/pull-config-from-udms.sh"
+	"manage/push-config-to-udms.sh"
 )
 
 echo "Preparing install package..."
@@ -170,6 +181,8 @@ MODULE_DIRS=(
 	"lib/recovery"
 	"lib/config"
 	"lib/state"
+	"lib/control"
+	"manage/lib"
 )
 
 for dir in "${MODULE_DIRS[@]}"; do

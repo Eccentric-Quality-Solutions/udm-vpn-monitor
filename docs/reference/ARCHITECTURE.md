@@ -9,7 +9,8 @@ This document describes the architecture and design of the UDM VPN Monitor syste
 │                    UniFi Dream Machine (UDM)                    │
 │                                                                 │
 │  ┌──────────────────────────────────────────────────────────┐  │
-│  │              Cron Scheduler (every 1 min)                │  │
+│  │  Cron (every 1 min) → vpn-monitor.sh                      │  │
+│  │  or vpn-monitor-wrapper.sh (sub-minute, if enabled)      │  │
 │  └────────────────────┬─────────────────────────────────────┘  │
 │                       │                                         │
 │                       ▼                                         │
@@ -71,15 +72,20 @@ This document describes the architecture and design of the UDM VPN Monitor syste
 │  │  • last_status_log_<location>_<peer_ip>  # Per-location │  │
 │  │  • recovery_method_<location>_<peer_ip>  # Per-location│  │
 │  │  • connection_name_<peer_ip>  # Per-peer (no location)│  │
-│  │  • cooldown_until  # System-wide                        │  │
-│  │  • restart_count  # System-wide                          │  │
+│  │  • restart_count  # System-wide (Tier 3 rate limiting)   │  │
+│  │  • tier2_recovery_count  # System-wide (Tier 2 rate limiting)│  │
 │  │  • network_partition_state  # System-wide               │  │
 │  │  • system_wide_failure_state  # System-wide            │  │
 │  │  • system_wide_failure_timestamp  # System-wide        │  │
 │  │  • system_wide_failure_coordinator  # System-wide     │  │
-│  │  • vpn-monitor.lock  # System-wide                      │  │
-│  │  • .cron_checked  # System-wide                        │  │
-│  │  • .last_run_timestamp  # System-wide                  │  │
+│  │  • operating_mode  # System-wide (control CLI)         │  │
+│  │  • ping_summary_last_time / ping_summary_count  # Global│  │
+│  │  • vpn-monitor.lock / vpn-monitor-wrapper.pid  # Locks │  │
+│  │  • vpn-keepalive.pid  # Keepalive daemon (if enabled)  │  │
+│  │  • .cron_checked / .last_run_timestamp  # System-wide  │  │
+│  │  • + network partition & resource monitoring stats      │  │
+│  │    (counter / last-time files) — see lib/state/*_stats.sh│  │
+│  │    and lib/detection/ping_detection.sh                 │  │
 │  └──────────────────────────────────────────────────────────┘  │
 │                                                                 │
 │  ┌──────────────────────────────────────────────────────────┐  │
@@ -97,6 +103,8 @@ graph TB
     subgraph "UDM System"
         Cron[Cron Scheduler<br/>Every 1 minute]
         MainScript[vpn-monitor.sh<br/>Main Script]
+        WrapperScript[vpn-monitor-wrapper.sh<br/>Sub-Minute Wrapper]
+        ControlScript[vpn-monitor-control.sh<br/>Operating Mode CLI]
         Config[vpn-monitor.conf<br/>Configuration]
         StateDir["State Directory<br/>state/"]
         LogDir[Log Files]
@@ -105,13 +113,15 @@ graph TB
 
     subgraph "Library Modules"
         LockfileLib[lib/lockfile.sh<br/>Lockfile Management]
-        ConfigLib[lib/config.sh<br/>Config Loading<br/>Compatibility Layer]
+        ConfigLib[lib/config.sh<br/>Config Loading<br/>Aggregate Entry]
         SchemaLib[lib/config_schema.sh<br/>Schema Validation]
-        StateLib[lib/state.sh<br/>State Management<br/>Compatibility Layer]
+        StateLib[lib/state.sh<br/>State Management<br/>Aggregate Entry]
         LoggingLib[lib/logging.sh<br/>Logging Functions]
         ResourcesLib[lib/resources.sh<br/>Resource Monitoring]
-        DetectionLib[lib/detection.sh<br/>VPN Detection<br/>Compatibility Layer]
-        RecoveryLib[lib/recovery.sh<br/>Recovery Actions<br/>Compatibility Layer]
+        DetectionLib[lib/detection.sh<br/>VPN Detection<br/>Aggregate Entry]
+        RecoveryLib[lib/recovery.sh<br/>Recovery Actions<br/>Aggregate Entry]
+        OperatingModeLib[lib/control/operating_mode.sh<br/>Operating Mode Check]
+        ControlLib[lib/control.sh<br/>Control Aggregate Entry]
         CommonLib[lib/common.sh<br/>Shared Utilities]
         ConstantsLib[lib/constants.sh<br/>Named Constants]
     end
@@ -130,13 +140,14 @@ graph TB
 
     subgraph "Safety Mechanisms"
         Lockfile[Lockfile Protection]
-        Cooldown[Cooldown Period]
-        RateLimit[Rate Limiting]
+        RateLimit[Rate Limiting<br/>Tier 2 & Tier 3]
         Validation[Input Validation]
         ResourceThrottle[Resource Throttling]
     end
 
     Cron --> MainScript
+    Cron --> WrapperScript
+    WrapperScript --> MainScript
     MainScript --> ConfigLib
     ConfigLib --> SchemaLib
     MainScript --> LockfileLib
@@ -145,23 +156,26 @@ graph TB
     MainScript --> ResourcesLib
     MainScript --> DetectionLib
     MainScript --> RecoveryLib
+    MainScript --> OperatingModeLib
     MainScript --> CommonLib
-    MainScript --> ConstantsLib
+    WrapperScript --> OperatingModeLib
+
+    ControlScript --> ControlLib
+    ControlLib --> OperatingModeLib
+    ControlLib --> StateDir
+    OperatingModeLib --> StateDir
 
     DetectionLib --> XfrmCheck
     XfrmCheck -->|No SA| IpsecCheck
     XfrmCheck -->|SA Found| PingCheck
-    PingCheck -->|Pass| Tier1
-    XfrmCheck -->|Fail| Tier1
 
+    RecoveryLib -->|monitor_location| DetectionLib
     RecoveryLib --> Tier1
-    Tier1 -->|Threshold| Tier2
-    Tier2 -->|Threshold| Tier3
-    Tier3 --> Cooldown
+    Tier1 -->|>= TIER2, < TIER3| Tier2
+    Tier1 -->|>= TIER3| Tier3
     Tier2 --> RateLimit
     Tier3 --> RateLimit
 
-    StateLib --> Cooldown
     StateLib --> RateLimit
     CommonLib --> Validation
     ResourcesLib --> ResourceThrottle
@@ -169,8 +183,13 @@ graph TB
     MainScript --> ResourcesLib
     MainScript --> StateDir
     MainScript --> LogDir
-    Keepalive -.->|Optional| XfrmCheck
+    Keepalive -.->|reads| Config
 ```
+
+**Diagram notes:**
+- `vpn-keepalive.sh` is not part of the cron → monitor → detection → recovery chain. In addition to the config file, it sources `lib/config.sh` and `lib/detection.sh` for shared ping/DNS/LAN helpers (see [VPN Keepalive Daemon](#vpn-keepalive-daemon)).
+- `vpn-monitor-control.sh` manages operating mode (`start`, `stop`, `pause`, `observe-only`, `status`) via `lib/control.sh`. It is separate from the monitoring loop but shares cron/keepalive helpers with `install.sh` (see [Operating Mode Control](#operating-mode-control)).
+- `vpn-monitor.sh` and `vpn-monitor-wrapper.sh` call `check_operating_mode()` from `lib/control/operating_mode.sh` after lock acquisition; stopped/paused modes exit early, observe-only sets `NO_ESCALATE=1`.
 
 ## Execution Flow
 
@@ -184,18 +203,30 @@ flowchart TD
     LockCheck -->|No| Exit1([Exit: Another<br/>instance running])
     LockCheck -->|Yes| AcquireLock[Acquire Lockfile]
     AcquireLock --> InitMonitor[Initialize Monitor<br/>Parse Args, Log Start, Init State]
-    InitMonitor --> ValidateState[Validate State Files<br/>Format Validation]
+    InitMonitor --> OperatingModeCheck{Operating Mode<br/>Allows Run?}
+    OperatingModeCheck -->|stopped or paused| Exit0Mode([Exit 0: Stopped<br/>or Paused])
+    OperatingModeCheck -->|running or observe-only| ValidateState[Validate State Files<br/>Format Validation]
     ValidateState --> ResourceCheck[Check System Resources<br/>CPU, RAM, Disk]
-    ResourceCheck -->|Constrained| Exit6([Exit: Resources<br/>Constrained])
+    ResourceCheck -->|Constrained| Exit0Throttle([Exit 0: Throttled<br/>Resources Constrained])
     ResourceCheck -->|OK| NetworkPartitionCheck{Network<br/>Partition<br/>Check<br/>Enabled?}
     NetworkPartitionCheck -->|Yes| CheckPartition[Check Network<br/>Partition Status]
-    NetworkPartitionCheck -->|No| CooldownCheck{In<br/>Cooldown?}
+    NetworkPartitionCheck -->|No| CronCheck[Check Cron<br/>Persistence<br/>Once Per Run]
     CheckPartition -->|Partitioned| UpdatePartitionState[Update Partition State<br/>Continue Execution]
     CheckPartition -->|Healthy| UpdatePartitionState
-    UpdatePartitionState --> CooldownCheck{In<br/>Cooldown?}
-    CooldownCheck -->|Yes| Exit2([Exit: In<br/>cooldown period])
-    CooldownCheck -->|No| CronCheck[Check Cron<br/>Persistence<br/>Once Per Run]
-    CronCheck --> ForEachLocation[For Each Location]
+    UpdatePartitionState --> CronCheck
+    CronCheck --> GracePeriodCheck{Startup Grace<br/>Period Needed?}
+    GracePeriodCheck -->|Yes| SleepGrace[Sleep STARTUP_GRACE_PERIOD<br/>for IPsec/xfrm init]
+    GracePeriodCheck -->|No| CollectPriorFailures
+    SleepGrace --> CollectPriorFailures[Read Prior-Cycle<br/>Failure Counts per Location]
+    CollectPriorFailures --> SystemWideFailureCheck{System-Wide<br/>Failure<br/>Detection<br/>Enabled?}
+    SystemWideFailureCheck -->|No| ForEachLocation[For Each Location<br/>monitor_location]
+    SystemWideFailureCheck -->|Yes| CheckSystemWideFailure[Compare Failing %<br/>to Threshold]
+    CheckSystemWideFailure -->|Threshold Exceeded| SetSystemWideFailureState[Set System-Wide<br/>Failure State & Timestamp]
+    CheckSystemWideFailure -->|Below Threshold| ClearSystemWideFailureState{Previous<br/>System-Wide<br/>Failure?}
+    ClearSystemWideFailureState -->|Yes| ClearSystemWideState[Clear System-Wide<br/>Failure State<br/>Clear Coordinator]
+    ClearSystemWideFailureState -->|No| ForEachLocation
+    SetSystemWideFailureState --> ForEachLocation
+    ClearSystemWideState --> ForEachLocation
 
     ForEachLocation --> CheckVPN[check_vpn_status]
 
@@ -220,56 +251,59 @@ flowchart TD
     NetworkPartitionCheck2 -->|No| IncrementCounter[Increment Failure Counter]
 
     SkipRecovery --> NextLocation
-    IncrementCounter --> TierCheck{Failure<br/>Count?}
-    TierCheck -->|>= TIER1| Tier1[Log Failure]
-    TierCheck -->|>= TIER2| Tier2[Surgical Cleanup]
-    TierCheck -->|>= TIER3| RateLimitCheck{Rate Limit<br/>OK?}
-
-    Tier1 --> NextLocation
-    Tier2 --> NextLocation
-
-    RateLimitCheck -->|No| Exit4([Exit: Rate<br/>Limited])
-    RateLimitCheck -->|Yes| Tier3[Full Restart]
-    Tier3 --> RecordRestart[Record Restart]
-    RecordRestart --> SetCooldown[Set Cooldown Period]
+    IncrementCounter --> Tier1Check{>= TIER1?}
+    Tier1Check -->|Yes| Tier1[Log Failure]
+    Tier1Check -->|No| Tier2Path{>= TIER2<br/>and < TIER3?}
+    Tier1 --> Tier2Path
+    Tier2Path -->|Yes| Tier2RateLimit{Tier 2 Rate<br/>Limit OK?}
+    Tier2Path -->|No| Tier3Path{>= TIER3?}
+    Tier2RateLimit -->|No| SkipTier2[Skip Tier 2 Recovery]
+    Tier2RateLimit -->|Yes| Tier2[Surgical Cleanup]
+    SkipTier2 --> Tier3Path
+    Tier2 --> Tier3Path
+    Tier3Path -->|Yes| Tier3RateLimit{Tier 3 Rate<br/>Limit OK?}
+    Tier3Path -->|No| NextLocation
+    Tier3RateLimit -->|No| SkipTier3[Skip Tier 3 Recovery]
+    Tier3RateLimit -->|Yes| Tier3[Full Restart]
+    SkipTier3 --> NextLocation
+    Tier3 --> RecordRestart[Record Restart<br/>Timestamp for Rate Limit]
 
     ResetCounter --> NextLocation
-    SetCooldown --> NextLocation
-    Exit4 --> NextLocation
+    RecordRestart --> NextLocation
 
     NextLocation --> MoreLocations{More<br/>Locations?}
     MoreLocations -->|Yes| ForEachLocation
-    MoreLocations -->|No| SystemWideFailureCheck{System-Wide<br/>Failure<br/>Detection<br/>Enabled?}
-    SystemWideFailureCheck -->|Yes| CheckSystemWideFailure[Check System-Wide<br/>Failure Status<br/>Compare Failure Counts<br/>to Threshold]
-    SystemWideFailureCheck -->|No| ReleaseLock[Release Lockfile]
-    CheckSystemWideFailure -->|System-Wide<br/>Failure<br/>Detected| SetSystemWideFailureState[Set System-Wide<br/>Failure State<br/>Designate Coordinator]
-    CheckSystemWideFailure -->|No System-Wide<br/>Failure| ClearSystemWideFailureState{Previous<br/>System-Wide<br/>Failure?}
-    ClearSystemWideFailureState -->|Yes| ClearSystemWideState[Clear System-Wide<br/>Failure State<br/>Clear Coordinator]
-    ClearSystemWideFailureState -->|No| ReleaseLock
-    SetSystemWideFailureState --> ReleaseLock
-    ClearSystemWideState --> ReleaseLock
+    MoreLocations -->|No| ReleaseLock[Release Lockfile]
     ReleaseLock --> End([End])
 
     Exit1 --> End
-    Exit2 --> End
-    Exit6 --> End
+    Exit0Mode --> End
+    Exit0Throttle --> End
 ```
 
 **Note**:
-- **Execution Order**: The actual execution flow includes more steps than shown in simplified form above. Full order: Directory creation (state, logs) → Log file initialization → Config loading → Config validation → Lockfile acquisition → Initialize monitor (parse args, log start, init state) → State validation → Resource check → Network partition check → Cooldown check → Cron persistence check → Location processing.
-- **Sub-minute Execution (Optional)**: When `ENABLE_MONITOR_WRAPPER=1` (default), cron runs `vpn-monitor-wrapper.sh` instead of `vpn-monitor.sh` directly. The wrapper loops with `MONITOR_INTERVAL`-second sleeps (default: 20s), running checks at :00, :20, :40 within each minute. Cron resurrects the wrapper every minute if it exits. See `vpn-monitor-wrapper.sh` and config options `ENABLE_MONITOR_WRAPPER`, `MONITOR_INTERVAL`.
+- **Execution Order**: The actual execution flow includes more steps than shown in simplified form above. Full order: Directory creation (state, logs) → Log file initialization → Config loading → Config validation → Lockfile acquisition → Initialize monitor (parse args, log start, init state, compact rate-limit files) → Operating mode check → State validation → Resource check → Network partition check → Cron persistence check → Startup grace period (if first/stale run) → Location processing (`process_locations()`: sort locations, rotate start via `location_scan_offset`, system-wide failure detection from prior-cycle failure counts, then `monitor_location()` per location in that order).
+- **Sub-minute Execution (Optional)**: When `ENABLE_MONITOR_WRAPPER=1` (default), cron runs `vpn-monitor-wrapper.sh` instead of `vpn-monitor.sh` directly. The wrapper loops with `MONITOR_INTERVAL`-second sleeps (default: 20s). Cron resurrects the wrapper every minute if it exits. See [ADR-0032](../adr/0032-sub-minute-execution-via-wrapper.md), `vpn-monitor-wrapper.sh`, and config options `ENABLE_MONITOR_WRAPPER`, `MONITOR_INTERVAL`.
 
 - **State Validation**: State files are validated for format correctness (integer, timestamp, timestamp_list) early in execution (after state initialization). Corrupted files are automatically detected, backed up, and recovered with safe defaults. This validation step ensures state file integrity before proceeding.
 
-- **Resource Monitoring**: Checks CPU, RAM, and disk space usage early in the execution flow (after state validation). If system resources are severely constrained, the script exits early to avoid adding load to an already stressed system. This throttling mechanism prevents the monitor from contributing to system overload.
+- **Operating Mode Check**: After `initialize_monitor()`, `check_operating_mode()` reads `state/operating_mode`. **Stopped** or active **paused** modes exit immediately with code 0 (no VPN checks). **Observe-only** sets `NO_ESCALATE=1` and continues (detection/logging only). See [Operating Mode Control](#operating-mode-control).
 
-- **Network Partition Check**: (if enabled via `ENABLE_NETWORK_PARTITION_CHECK`) occurs before cooldown check to ensure partition detection works even during cooldown periods. This timing is intentional - if the network is partitioned, VPN checks should be skipped regardless of cooldown status. When network is partitioned, the script updates partition state and continues execution (does not exit early). Recovery actions later check partition state and skip recovery if network is partitioned, allowing VPN checks to proceed but preventing unnecessary recovery actions.
+- **Startup Grace Period**: After cron persistence check, if `.last_run_timestamp` is missing or older than 5 minutes, the script sleeps `STARTUP_GRACE_PERIOD` seconds (default: 5) before VPN checks so IPsec/xfrm can initialize after reboot. Updates `.last_run_timestamp` every run.
 
-- **Cron Persistence Check**: Performed once per run (tracked via `.cron_checked` file) after cooldown check. Detects if cron jobs were removed during system upgrades (common after UniFi OS updates). Logs warnings but doesn't fail execution - this is a diagnostic check to help users detect configuration loss.
+- **Resource Monitoring**: Checks CPU, RAM, and disk space usage in `validate_monitor_state()` (after state validation). If system resources are severely constrained, the script exits with **code 0** (intentional throttle—not an error) to avoid adding load to an already stressed system.
+
+- **Network Partition Check**: (if enabled via `ENABLE_NETWORK_PARTITION_CHECK`) runs in `validate_monitor_state()` before location processing. When the network is partitioned, the script updates partition state and continues execution (does not exit early). Recovery actions later check partition state and skip recovery if network is partitioned.
+
+- **Cron Persistence Check**: Performed once per run (tracked via `.cron_checked` file) after the network partition check. Detects if cron jobs were removed during system upgrades (common after UniFi OS updates). Logs warnings but doesn't fail execution - this is a diagnostic check to help users detect configuration loss.
+
+- **Rate Limiting (not cooldown)**: There is no global cooldown that skips monitoring. Tier 2 recovery is gated by `check_tier2_rate_limit()` inside `surgical_cleanup()`; Tier 3 by `check_rate_limit()` inside `full_restart()`. Both use sliding-window timestamp files (`tier2_recovery_count`, `restart_count`) and minimum intervals (`MIN_TIER2_INTERVAL_SECONDS`, `MIN_RESTART_INTERVAL_SECONDS`). When rate-limited, **only that location's recovery is skipped**; the script continues for other locations. During system-wide failures, the coordinator may bypass the Tier 3 window limit (not the minimum interval). Monitoring continues on every run. See [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md) and [Rate Limiting](#rate-limiting-staterestart_count) below.
 
 - **Ping Check** (enabled by default): When `ENABLE_PING_CHECK=1`, ping runs for every location (target = internal IP(s) or external IP). Ping failure is treated as VPN failed (routing_issue) and counts toward the recovery threshold; the diagram’s "Ping Success?" → No leads to VPN Failed.
 
-- **System-Wide Failure Detection**: (if enabled via `ENABLE_SYSTEM_WIDE_FAILURE_DETECTION`) occurs after all locations are checked but before recovery attempts. The system checks all locations' VPN status (read-only, doesn't update state) and compares failure count to configured threshold. If threshold exceeded, system-wide failure state is set and recovery coordination is enabled. Only the designated coordinator location attempts recovery during system-wide failures, preventing cascades and rate limiting issues. System-wide failure state is cleared when failures drop below threshold. This detection happens in `process_locations()` before individual location recovery attempts in `monitor_location()`. See the "System-Wide Failure Detection" section below for detailed documentation.
+- **System-Wide Failure Detection**: (if enabled via `ENABLE_SYSTEM_WIDE_FAILURE_DETECTION`) occurs in `process_locations()` after location names are resolved but before per-location recovery in `monitor_location()`. The system reads each location's **failure count from the previous cycle** (not a fresh VPN re-check) and compares the failing percentage to the configured threshold. If threshold exceeded, system-wide failure state is set and recovery coordination is enabled. Only the designated coordinator location attempts recovery during system-wide failures, preventing cascades and rate limiting issues. System-wide failure state is cleared when failures drop below threshold. See the "System-Wide Failure Detection" section below for detailed documentation.
+
+- **Diagram Simplifications**: The flowchart omits several per-location gates inside `monitor_location()` / `handle_recovery()`: system-wide coordination skip (`should_location_attempt_recovery()`), detection reliability safeguard (skip Tier 2/3 when `failure_type=unknown` and both `ip` and `ipsec` are unavailable), observe-only / fake mode (`NO_ESCALATE=1`), and ipsec-only “connection exists” paths when xfrm query fails but `ipsec status` shows the tunnel up.
 
 ## System-Wide Failure Detection
 
@@ -291,10 +325,10 @@ System-wide failure detection addresses these issues by:
 
 ### Detection Mechanism
 
-System-wide failure detection occurs in `process_locations()` after all locations have been checked but before individual recovery attempts:
+System-wide failure detection occurs at the **start** of `process_locations()`, **before** the `monitor_location()` loop and **before** any VPN checks in the current cycle:
 
-1. **Failure Status Collection**: The system collects failure status for all locations from existing state (failure counts from previous cycle)
-   - Uses existing failure counts rather than re-checking VPNs (avoids double work)
+1. **Failure Status Collection**: The system collects failure status for all locations from existing state (failure counts from the **previous** cycle)
+   - Uses existing failure counts rather than re-checking VPNs in the current cycle (avoids double work)
    - One-cycle delay is acceptable for coordination purposes
    - Conservative approach: better to coordinate unnecessarily than miss a real system-wide failure
 
@@ -312,7 +346,7 @@ System-wide failure detection occurs in `process_locations()` after all location
 
 When system-wide failure is detected, recovery is coordinated using a "first location wins" approach:
 
-1. **Coordinator Designation**: First location to check during system-wide failure becomes the coordinator
+1. **Coordinator Designation**: First location to call `should_location_attempt_recovery()` during a system-wide failure becomes the coordinator
    - Uses atomic file write (`set -C` noclobber mode) to safely designate coordinator
    - Coordinator designation stored in `system_wide_failure_coordinator` state file
    - Coordinator persists until system-wide failure is resolved
@@ -367,15 +401,16 @@ See the "State Management" section above for detailed state file documentation.
 ### Integration Points
 
 1. **Detection** (`vpn-monitor.sh` → `process_locations()`):
-   - Runs after all locations are checked
-   - Collects failure status from existing state
-   - Updates system-wide failure state and timestamp
+   - Runs once at the start of location processing, **before** the `monitor_location()` loop
+   - Collects failure status from **prior-cycle** state (not from current VPN checks)
+   - Updates system-wide failure state and timestamp when threshold is crossed or cleared
    - Logs system-wide failure events
+   - Does **not** designate the recovery coordinator (that happens during recovery; see below)
 
-2. **Recovery Actions** (`lib/recovery/recovery_orchestration.sh` → `monitor_location()`):
+2. **Recovery Actions** (`lib/recovery/recovery_orchestration.sh` → `determine_recovery_action()`):
    - Checks `should_location_attempt_recovery()` before Tier 2/3 recovery attempts
-   - Coordinator attempts recovery normally
-   - Non-coordinator locations skip recovery actions
+   - First location to pass that check during a system-wide failure becomes the coordinator (atomic file create)
+   - Coordinator attempts recovery normally; non-coordinator locations skip recovery actions
    - Logs informative messages about skipped recovery
 
 ### Design Rationale
@@ -393,7 +428,6 @@ See ADR-0031 for detailed design rationale and alternative approaches considered
 ### Related Documentation
 
 - **ADR-0031**: System-Wide Failure Detection and Coordination (detailed design rationale)
-- **Code Diagram**: `docs/code-diagrams/system-wide-failure-flow.md` (function flow diagrams)
 - **Implementation**: `lib/detection/system_wide_failure.sh` (detection and coordination functions)
 - **Integration**: `vpn-monitor.sh` → `process_locations()` (detection integration)
 - **Recovery Integration**: `lib/recovery/recovery_orchestration.sh` → `monitor_location()` (coordination integration)
@@ -508,10 +542,10 @@ stateDiagram-v2
     Monitoring --> Tier1: Failure Count >= TIER1_THRESHOLD
     Monitoring --> [*]: VPN OK
 
-    Tier1 --> Tier2: Failure Count >= TIER2_THRESHOLD
+    Tier1 --> Tier2: Count >= TIER2<br/>and < TIER3
+    Tier1 --> Tier3: Count >= TIER3
     Tier1 --> Monitoring: Continue Monitoring
 
-    Tier2 --> Tier3: Failure Count >= TIER3_THRESHOLD
     Tier2 --> Monitoring: After Cleanup
 
     state Tier1 {
@@ -520,14 +554,18 @@ stateDiagram-v2
     }
 
     state Tier2 {
-        [*] --> CheckXfrm
+        [*] --> CheckTier2RateLimit
+        CheckTier2RateLimit --> Tier2RateLimited: Limit Exceeded
+        CheckTier2RateLimit --> CheckXfrm: Within Limit
         CheckXfrm --> AttemptXfrm: Xfrm Enabled
         CheckXfrm --> ReloadIpsec: Xfrm Disabled
         AttemptXfrm --> VerifyRecovery: SA Deleted
-        VerifyRecovery --> [*]: SA Re-established
+        VerifyRecovery --> RecordTier2: SA Re-established
         VerifyRecovery --> ReloadIpsec: Timeout/Failure
         AttemptXfrm --> ReloadIpsec: Failure
-        ReloadIpsec --> [*]
+        ReloadIpsec --> RecordTier2
+        RecordTier2 --> [*]
+        Tier2RateLimited --> [*]
     }
 
     state Tier3 {
@@ -537,16 +575,15 @@ stateDiagram-v2
         CheckXfrm3 --> AttemptXfrm3: Xfrm Enabled
         CheckXfrm3 --> RestartIpsec: Xfrm Disabled
         AttemptXfrm3 --> VerifyRecovery3: SA Deleted
-        VerifyRecovery3 --> SetCooldown: SA Re-established
+        VerifyRecovery3 --> RecordRestart: SA Re-established
         VerifyRecovery3 --> RestartIpsec: Timeout/Failure
         AttemptXfrm3 --> RestartIpsec: Failure
-        RestartIpsec --> SetCooldown
-        SetCooldown --> [*]
+        RestartIpsec --> RecordRestart
+        RecordRestart --> [*]
         RateLimited --> [*]
     }
 
-    Tier3 --> Cooldown: After Restart
-    Cooldown --> Monitoring: Cooldown Expired
+    Tier3 --> Monitoring: After Recovery or Rate Limit
 
     Monitoring --> SkipRecovery: Network Partitioned
     SkipRecovery --> Monitoring: Continue Monitoring
@@ -557,6 +594,8 @@ stateDiagram-v2
     SkipRecoverySystemWide --> Monitoring: Continue Monitoring
     AttemptRecovery --> Tier1
 ```
+
+**Note**: Tier 2 and Tier 3 recovery are **mutually exclusive** for a given failure count: Tier 2 runs only when `failure_count >= TIER2_THRESHOLD` and `failure_count < TIER3_THRESHOLD`; at Tier 3 threshold, Tier 2 is skipped and Tier 3 runs directly (Tier 1 logging still applies when `failure_count >= TIER1_THRESHOLD`).
 
 **Note**: Network partition check also occurs after VPN check fails. When a VPN failure is detected, the failure counter is incremented first (to track the failure even if recovery is skipped), then network partition state is checked. If network is partitioned when a VPN failure is detected, recovery actions are skipped to avoid unnecessary disruption, but the failure count is still incremented for tracking purposes.
 
@@ -587,8 +626,11 @@ graph LR
         RecoveryMethod[recovery_method_<location>_<peer_ip>]
         ConnectionName[connection_name_<peer_ip>]
         RestartLog[restart_count]
-        CooldownFile[cooldown_until]
+        Tier2RestartLog[tier2_recovery_count]
         NetworkPartition[network_partition_state]
+        SystemWideFailure[system_wide_failure_*]
+        OperatingMode[operating_mode]
+        PingSummary[ping_summary_*]
     end
 
     subgraph "Output"
@@ -609,8 +651,11 @@ graph LR
     Decision --> RecoveryMethod
     Decision --> ConnectionName
     Decision --> RestartLog
-    Decision --> CooldownFile
+    Decision --> Tier2RestartLog
     Decision --> NetworkPartition
+    Decision --> SystemWideFailure
+    Detection --> PingSummary
+    Decision --> OperatingMode
     Decision --> LogFile
     Decision --> Actions
     FailureCounter --> Decision
@@ -619,8 +664,11 @@ graph LR
     IdleDetected --> Detection
     ConnectionName --> Detection
     RestartLog --> Decision
-    CooldownFile --> Decision
+    Tier2RestartLog --> Decision
     NetworkPartition --> Decision
+    SystemWideFailure --> Decision
+    PingSummary --> Detection
+    OperatingMode --> Decision
 ```
 
 ## State Management
@@ -631,7 +679,7 @@ The system uses file-based state management to track VPN health, failure counts,
 
 ### State Files Overview
 
-State files are organized into two categories:
+State files are organized into three categories:
 
 **Per-Location State Files** (tracked independently for each VPN location):
 - `${STATE_DIR}/failure_count_<location>_<peer_ip>`: Consecutive failure count per location (sanitized location name and IP in filename).
@@ -646,9 +694,15 @@ State files are organized into two categories:
 - `${STATE_DIR}/connection_name_<peer_ip>`: Caches IPsec connection name discovered from `ipsec status` output (per-peer only, no location). Used for enhanced logging to show connection names in log messages. Format: `connection_name_<sanitized_peer_ip>` (e.g., `connection_name_203_0_113_1`)
 
 **System-Wide State Files** (shared across all peers):
-- `${STATE_DIR}/cooldown_until`: Cooldown expiration timestamp (prevents immediate re-restarts)
 - `${STATE_DIR}/restart_count`: Unix timestamps of Tier 3 recovery actions (one timestamp per line, for rate limiting) - see [Rate Limiting](#rate-limiting-staterestart_count) section below for details
+- `${STATE_DIR}/tier2_recovery_count`: Unix timestamps of Tier 2 recovery actions (one timestamp per line, for Tier 2 rate limiting) - see [Tier 2 Rate Limiting](#tier-2-rate-limiting-statetier2_recovery_count) below
 - `${STATE_DIR}/network_partition_state`: Network partition status (0 = healthy, 1 = partitioned) - used to detect network connectivity issues that affect all peers
+- `${STATE_DIR}/system_wide_failure_state`: System-wide failure status (0 = healthy, 1 = infrastructure-level failure detected)
+- `${STATE_DIR}/system_wide_failure_timestamp`: Unix timestamp when system-wide failure was first detected
+- `${STATE_DIR}/system_wide_failure_coordinator`: Location name designated to attempt recovery during system-wide failures
+- `${STATE_DIR}/operating_mode`: Operating mode state (`mode`, `paused_until`, `reason`, `set_by`) — see [Operating Mode Control](#operating-mode-control)
+- `${STATE_DIR}/ping_summary_last_time`: Timestamp of last periodic ping-check summary log
+- `${STATE_DIR}/ping_summary_count`: Successful ping check counter between summaries (see `log_ping_summary_if_due()` in `lib/detection/ping_detection.sh`)
 - `${STATE_DIR}/network_partition_dns_success_count`: DNS resolution check success counter (for hourly statistics summary)
 - `${STATE_DIR}/network_partition_dns_fail_count`: DNS resolution check failure counter (for hourly statistics summary)
 - `${STATE_DIR}/network_partition_route_success_count`: Default route check success counter (for hourly statistics summary)
@@ -666,7 +720,12 @@ State files are organized into two categories:
 - `${STATE_DIR}/resource_ram_constrained_count`: RAM constrained event counter (resource monitoring statistics)
 - `${STATE_DIR}/resource_disk_critical_count`: Disk critical event counter (resource monitoring statistics)
 - `${STATE_DIR}/resource_monitoring_summary_last_time`: Timestamp of last resource monitoring summary (for hourly summary logging)
-- `${STATE_DIR}/vpn-monitor.lock`: Lockfile for execution control (format: `timestamp:pid` for timeout detection)
+- `${STATE_DIR}/resource_cpu_constrained`: Timestamp when CPU usage first crossed the constrained threshold (throttling duration tracking; not the stats counter)
+- `${STATE_DIR}/resource_ram_constrained`: Timestamp when RAM usage first crossed the constrained threshold (throttling duration tracking)
+- `${STATE_DIR}/resource_disk_warning_logged`: Flag file (written once) to throttle repeated low-disk warnings
+- `${STATE_DIR}/vpn-monitor.lock`: Lockfile for main monitor execution control (format: `timestamp:pid` for timeout detection)
+- `${STATE_DIR}/vpn-monitor-wrapper.pid`: Wrapper process lock file when sub-minute wrapper is enabled
+- `${STATE_DIR}/vpn-keepalive.pid`: Keepalive daemon PID file (when keepalive is enabled; path set via `PIDFILE` in config loading)
 - `${STATE_DIR}/.cron_checked`: Flag file to prevent repeated cron persistence checks
 - `${STATE_DIR}/.last_run_timestamp`: Timestamp file to track last script execution (for startup grace period detection)
 
@@ -762,32 +821,32 @@ All per-location state files use sanitized location names and peer IP addresses 
      - `"ipsec_reload"` → `"ipsec reload"`
      - `"ipsec_restart"` → `"ipsec restart"`
    - **Location**: Stored in `${STATE_DIR}` directory
-  - **Example Log Messages**:
-    - `"VPN restored for location NYC (203.0.113.1) after 3 failures (recovery method: xfrm-based recovery)"`
-    - `"VPN restored for location NYC (203.0.113.1) (recovery method: ipsec reload)"`
+  - **Example Log Messages** (format: `[timestamp] [LEVEL] LOCATION: message`):
+    - `"[INFO] NYC: VPN restored for (10.0.0.1, 203.0.113.1) after 3 failures (recovery method: xfrm-based recovery)"`
+    - `"[INFO] NYC: VPN restored for (203.0.113.1) (recovery method: ipsec reload)"`
 
 **Recovery Type Distinction**:
 The log analysis script (`analyze-logs.sh`) distinguishes between two types of recoveries based on log message patterns:
 
 1. **App-Managed Recoveries** (with intervention):
    - **Identification**: Log messages containing "recovery method" or "VPN restored" indicate that a recovery action (Tier 2 or Tier 3) was attempted
-   - **Pattern**: 
-     - `"VPN restored for LOCATION (IP) after N failures (recovery method: METHOD)"` - Explicit recovery method
-     - `"VPN restored for LOCATION (IP) (recovery method: METHOD)"` - Recovery method without failure count
-     - `"VPN restored for LOCATION (IP) after N failures"` - "restored" terminology indicates intervention
-     - `"VPN restored for LOCATION (IP)"` - "restored" terminology indicates intervention
+   - **Pattern** (message body after location prefix):
+     - `"VPN restored for (IP) after N failures (recovery method: METHOD)"` - Explicit recovery method
+     - `"VPN restored for (IP) (recovery method: METHOD)"` - Recovery method without failure count
+     - `"VPN restored for (IP) after N failures"` - "restored" terminology indicates intervention
+     - `"VPN restored for (IP)"` - "restored" terminology indicates intervention
    - **Meaning**: The system took action to restore the VPN tunnel (xfrm recovery, ipsec reload, or ipsec restart)
    - **Statistics**: Tracked separately to evaluate effectiveness of recovery actions and intervention needs
-   - **Example**: `"VPN restored for NYC (203.0.113.1) after 3 failures (recovery method: xfrm-based recovery)"`
+   - **Example**: `"[INFO] NYC: VPN restored for (10.0.0.1, 203.0.113.1) after 3 failures (recovery method: xfrm-based recovery)"`
 
 2. **Self-Healed Recoveries** (no intervention):
    - **Identification**: Log messages containing "VPN recovered" without "recovery method" indicate natural recovery
-   - **Pattern**: 
-     - `"VPN recovered for LOCATION (IP) after N failures"` - "recovered" without recovery method
-     - `"VPN recovered for LOCATION (IP)"` - "recovered" without recovery method or failure count
+   - **Pattern**:
+     - `"VPN recovered for (IP) after N failures"` - "recovered" without recovery method
+     - `"VPN recovered for (IP)"` - "recovered" without recovery method or failure count
    - **Meaning**: The VPN tunnel recovered on its own without requiring intervention (e.g., SA rekey, network recovery, transient issues)
    - **Statistics**: Tracked separately to evaluate VPN stability and natural recovery capabilities
-   - **Example**: `"VPN recovered for NYC (203.0.113.1) after 1 failures"`
+   - **Example**: `"[INFO] NYC: VPN recovered for (203.0.113.1) after 1 failures"`
 
 **Recovery Type Analysis**:
 - **Total Recoveries** = App-Managed Recoveries + Self-Healed Recoveries
@@ -851,6 +910,18 @@ Each peer's monitoring and recovery actions operate completely independently.
   - Uses sliding window: counts restarts in last N minutes from current time
   - Checks minimum interval first (prevents rapid-fire restarts)
   - If limit exceeded, Tier 3 recovery actions are skipped until rate limit window expires
+  - **Coordinator bypass**: During system-wide failures, the designated coordinator location bypasses the window limit in `check_rate_limit()` (minimum interval still enforced) so a single recovery attempt can proceed during infrastructure outages; see [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md)
+
+**Tier 2 Rate Limiting** (`state/tier2_recovery_count`):
+- **Purpose**: Prevents excessive Tier 2 recovery loops (surgical cleanup, ipsec reload, xfrm per-connection)
+- **Mechanism**: Tracks Unix timestamps (one per line) of Tier 2 recovery actions
+  - Records successful xfrm-based per-connection recovery and ipsec reload
+  - Automatically cleans up entries older than 24 hours
+- **Configuration**:
+  - `MAX_TIER2_RECOVERIES_PER_WINDOW`: Maximum recoveries allowed (default: 30, range: 1-60)
+  - `RATE_LIMIT_WINDOW_MINUTES`: Same window as Tier 3 (default: 60)
+  - `MIN_TIER2_INTERVAL_SECONDS`: Minimum time between Tier 2 recoveries (default: 20, range: 0-300)
+- **Behavior**: Same sliding window and minimum interval logic as Tier 3
 
 **Network Partition State** (`network_partition_state`):
 - **Purpose**: Tracks network connectivity status to distinguish VPN failures from network partition issues
@@ -867,7 +938,7 @@ Each peer's monitoring and recovery actions operate completely independently.
 - **Detection**: System-wide failure is detected when the percentage of failing locations exceeds a configured threshold (default: 100%, all locations must fail)
 - **Behavior**: When system-wide failure is detected, recovery is coordinated so only one location (the coordinator) attempts recovery, preventing cascades and rate limiting issues
 - **Configuration**: Controlled via `ENABLE_SYSTEM_WIDE_FAILURE_DETECTION` (default: 1, enabled) and `SYSTEM_WIDE_FAILURE_THRESHOLD` (default: 100, range: 50-100, percentage of locations that must fail)
-- **Coordination**: Uses `system_wide_failure_coordinator` file to designate which location should attempt recovery (first location to check becomes coordinator)
+- **Coordination**: Uses `system_wide_failure_coordinator` file; first location to call `should_location_attempt_recovery()` during a system-wide failure becomes the coordinator
 
 **System-Wide Failure Timestamp** (`system_wide_failure_timestamp`):
 - **Purpose**: Tracks when system-wide failure was first detected (Unix timestamp)
@@ -880,7 +951,7 @@ Each peer's monitoring and recovery actions operate completely independently.
 - **Purpose**: Designates which location should attempt recovery during system-wide failure events
 - **Mechanism**: Stores location name (string) of the designated coordinator
 - **Usage**: Used by recovery coordination logic to ensure only one location attempts recovery during system-wide failures
-- **Behavior**: First location to check during system-wide failure becomes the coordinator (via atomic file write). Coordinator persists until system-wide failure is resolved. Non-coordinator locations skip recovery actions during system-wide failures
+- **Behavior**: First location to call `should_location_attempt_recovery()` during a system-wide failure becomes the coordinator (via atomic file write). Coordinator persists until system-wide failure is resolved. Non-coordinator locations skip recovery actions during system-wide failures
 - **Coordination Logic**: Uses `should_location_attempt_recovery()` function to check if current location is the coordinator before attempting recovery
 - **Configuration**: Controlled via `COORDINATE_SYSTEM_WIDE_RECOVERY` (default: 1, enabled). If disabled, all locations attempt recovery independently even during system-wide failures
 - **Race Condition Mitigation**: Uses atomic check-and-create pattern (noclobber mode, `set -C`) to prevent race conditions. Only the first location to successfully create the coordinator file becomes the coordinator, ensuring true atomicity
@@ -891,6 +962,25 @@ Each peer's monitoring and recovery actions operate completely independently.
 - **Mechanism**: Uses `flock` (preferred) or atomic file creation (fallback)
 - **Timeout**: Configurable via `LOCKFILE_TIMEOUT` (default: 300 seconds)
 - **Behavior**: Stale lockfiles from hung processes are automatically detected and cleaned up
+
+**Operating Mode** (`operating_mode`):
+- **Purpose**: Persists operator-selected run mode set by `vpn-monitor-control.sh`
+- **Format**: Key=value lines (`mode`, optional `paused_until`, `reason`, `set_by`)
+- **Usage**: Read by `check_operating_mode()` at the start of each monitor/wrapper run
+- **Default**: `mode=observe-only` when file is missing (initialized by `install.sh`)
+
+**Ping Summary** (`ping_summary_last_time`, `ping_summary_count`):
+- **Purpose**: Throttles periodic INFO summaries of successful ping checks
+- **Usage**: Updated by `log_ping_summary_if_due()` in `lib/detection/ping_detection.sh`
+- **Configuration**: `PING_SUMMARY_INTERVAL_MINUTES` (default interval for summary logging)
+
+**Process Lock / PID Files** (`vpn-monitor-wrapper.pid`, `vpn-keepalive.pid`):
+- **Purpose**: Wrapper exclusive lock (`flock` on wrapper PID file) and keepalive daemon PID tracking
+- **Usage**: Wrapper lock prevents multiple wrapper instances; keepalive PID used for status/stop and idle-tunnel log hints
+
+**Resource Throttling Timestamps** (`resource_cpu_constrained`, `resource_ram_constrained`, `resource_disk_warning_logged`):
+- **Purpose**: Duration-based throttling for CPU/RAM (timestamp when threshold first exceeded) and one-shot disk warning flag
+- **Usage**: Written by `lib/resources.sh`; distinct from `resource_*_constrained_count` statistics counters in `resource_monitoring_stats.sh`
 
 ### State File Operations
 
@@ -919,11 +1009,19 @@ The following structure shows the file layout. **All paths are relative to the s
 ```
 ${SCRIPT_DIR}/                  # Typically /data/vpn-monitor/ when installed
 ├── vpn-monitor.sh              # Main monitoring script
+├── vpn-monitor-wrapper.sh      # Sub-minute wrapper (optional; cron runs this when ENABLE_MONITOR_WRAPPER=1)
+├── vpn-monitor-control.sh      # Operating mode CLI (start/stop/pause/observe-only/status)
+├── vpn-keepalive.sh            # Optional keepalive daemon (systemd service)
+├── install.sh / uninstall.sh   # Installation and removal
+├── check-config.sh             # Configuration validator
+├── check-utilities.sh          # Required utility checker
+├── compare-config.sh           # Config comparison tool
+├── analyze-logs.sh             # Log analysis tool
 ├── vpn-monitor.conf            # Configuration file
 │
 ├── lib/                        # Library modules
-│   ├── common.sh               # Shared utilities (logging, validation, helpers)
-│   ├── config.sh               # Configuration loading and management (compatibility layer)
+│   ├── common.sh               # Shared utilities (validation, helpers)
+│   ├── config.sh               # Configuration loading and management (aggregate entry; sources lib/config/)
 │   ├── config/                  # Configuration module subdirectory
 │   │   ├── config_loading.sh      # Configuration file loading and parsing
 │   │   ├── config_validation.sh   # Configuration validation logic
@@ -931,16 +1029,21 @@ ${SCRIPT_DIR}/                  # Typically /data/vpn-monitor/ when installed
 │   │   └── config_defaults.sh     # Default value application logic
 │   ├── config_schema.sh        # Configuration schema definitions and validation
 │   ├── constants.sh            # Named constants for magic numbers
-│   ├── detection.sh            # VPN status detection (main entry point, compatibility layer)
+│   ├── control.sh                # Control aggregate entry (sources lib/control/)
+│   ├── control/                   # Operating mode and service control
+│   │   ├── operating_mode.sh      # Operating mode state (running/stopped/paused/observe-only)
+│   │   ├── cron_control.sh        # Cron install/remove (shared with install.sh)
+│   │   └── keepalive_control.sh   # Keepalive systemd/script control (shared with install.sh)
+│   ├── detection.sh            # VPN status detection (aggregate entry; sources lib/detection/)
 │   ├── detection/               # Detection module subdirectory
-│   │   ├── network_validation.sh  # IP validation, route checks
+│   │   ├── network_validation.sh  # IP validation, default LAN ping source (ip addr on DEFAULT_LAN_INTERFACE)
 │   │   ├── xfrm_detection.sh      # xfrm state and byte counter detection
 │   │   ├── ping_detection.sh      # Ping-based detection
 │   │   ├── failure_analysis.sh    # Failure type classification
 │   │   └── system_wide_failure.sh # System-wide failure detection and coordination
 │   ├── lockfile.sh             # Lockfile management (flock/atomic)
 │   ├── logging.sh              # Centralized logging functionality
-│   ├── recovery.sh             # Tiered recovery actions (compatibility layer)
+│   ├── recovery.sh             # Tiered recovery actions (aggregate entry; sources lib/recovery/)
 │   ├── recovery/                # Recovery module subdirectory
 │   │   ├── recovery_verification.sh  # Recovery verification functions
 │   │   ├── recovery_state.sh         # Recovery state management
@@ -949,7 +1052,8 @@ ${SCRIPT_DIR}/                  # Typically /data/vpn-monitor/ when installed
 │   │   ├── recovery_orchestration.sh # Recovery orchestration and coordination
 │   │   └── constants.sh              # Recovery-specific constants
 │   ├── resources.sh            # Resource monitoring and throttling
-│   ├── state.sh                # State file management (compatibility layer)
+│   ├── anonymize.sh            # Log/config anonymization (used by scripts/anonymize/)
+│   ├── state.sh                # State file management (aggregate entry; sources lib/state/)
 │   └── state/                   # State module subdirectory
 │       ├── state_paths.sh         # State file path generation and sanitization
 │       ├── peer_state.sh          # Per-peer state operations
@@ -963,13 +1067,22 @@ ${SCRIPT_DIR}/                  # Typically /data/vpn-monitor/ when installed
 │   └── vpn-keepalive.log       # Keepalive daemon log file (if keepalive enabled)
 │
 └── state/                      # State directory
-    ├── cooldown_until          # Cooldown expiration timestamp
     ├── restart_count           # Unix timestamps of Tier 3 recovery actions (one per line)
+    ├── tier2_recovery_count    # Unix timestamps of Tier 2 recovery actions (one per line)
     ├── network_partition_state # Network partition status (0=healthy, 1=partitioned)
     ├── system_wide_failure_state      # System-wide failure status (0=no failure, 1=failure detected)
     ├── system_wide_failure_timestamp  # System-wide failure detection timestamp
     ├── system_wide_failure_coordinator # Recovery coordinator location name
+    ├── operating_mode          # Operating mode state (mode, paused_until, reason, set_by)
+    ├── ping_summary_last_time  # Last periodic ping summary log time
+    ├── ping_summary_count      # Ping success counter between summaries
+    ├── network_partition_*_count / network_partition_summary_last_time  # Partition check stats
+    ├── resource_*_count / resource_monitoring_summary_last_time  # Resource check stats
+    ├── resource_cpu_constrained / resource_ram_constrained  # Throttling duration timestamps
+    ├── resource_disk_warning_logged  # One-shot low-disk warning flag
     ├── vpn-monitor.lock        # Lockfile (timestamp:pid format)
+    ├── vpn-monitor-wrapper.pid # Wrapper process lock (when sub-minute wrapper enabled)
+    ├── vpn-keepalive.pid       # Keepalive daemon PID (when keepalive enabled)
     ├── .cron_checked           # Flag file for cron check
     ├── .last_run_timestamp     # Timestamp file for startup grace period detection
     ├── failure_count_NYC_203_0_113_1  # Per-location failure counters
@@ -982,6 +1095,12 @@ ${SCRIPT_DIR}/                  # Typically /data/vpn-monitor/ when installed
     ├── last_status_log_NYC_203_0_113_1 # Per-location last status log timestamp
     ├── recovery_method_NYC_203_0_113_1 # Per-location recovery method tracking
     └── connection_name_203_0_113_1 # Per-peer connection name cache (no location)
+
+scripts/                          # Packaging, deployment, dev helpers (not loaded at monitor runtime)
+├── prepare_install_package.sh    # Build install zip/tar.gz
+├── setup-git-hooks.sh            # Install repo git hooks
+├── manage/                       # Multi-UDM deploy, log centralization, SSH helpers
+└── anonymize/                    # Anonymization wrappers (source lib/anonymize.sh)
 ```
 
 **Path Resolution**: The script uses `SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"` to determine its location. State files are created at `${SCRIPT_DIR}/state/` and logs at `${SCRIPT_DIR}/logs/`. When installed to `/data/vpn-monitor`, these resolve to `/data/vpn-monitor/state/` and `/data/vpn-monitor/logs/` respectively.
@@ -998,26 +1117,26 @@ The system uses a modular library architecture where functionality is organized 
 ### Library Modules
 
 #### `lib/common.sh`
-**Purpose**: Shared utility functions used across installation, uninstallation, and monitoring scripts.
+**Purpose**: Shared utility functions used across installation, uninstallation, and monitoring scripts (file and state helpers, timestamps, directory checks, safe parsing).
 
-**Key Functions**:
-- `get_formatted_timestamp()` - Consistent date/time formatting
-- `ensure_directory_exists()` - Centralized directory creation
-- `check_command_available()` - Enhanced command availability checking with three-tier fallback (handles restricted PATH environments in cron/systemd contexts). See Design Decision #11 for details.
-- `file_exists_and_readable()` - Check file existence and readability
-- `directory_exists()` / `directory_writable()` - Directory checks
-- `atomic_write_file()` - Atomic file write operations
-- `sanitize_peer_ip()` - IP address sanitization for filenames
+**Key Functions** (representative):
+- `check_command_available()` - Command availability with PATH fallbacks for cron/systemd contexts. See Design Decision #11 for details.
+- `file_exists_and_readable()`, `ensure_file_exists()`, `directory_exists()`, `directory_writable()` - Path checks
+- `atomic_write_file()`, `atomic_write_state_file_or_warn()`, `increment_counter_file()`, `read_counter_file()`, `read_unix_timestamp_from_file()` - Atomic state patterns (aligns with ADR-0012)
+- `summary_interval_is_due()` - Shared “last summary time + interval” logic for hourly/periodic summaries
+- `get_unix_timestamp()`, `validate_timestamp()`, `safe_timestamp_diff()` - Time handling for state and logging
+- `sanitize_location_name()` - Location name sanitization for filenames
+- `validate_spi_format()` - SPI format validation
 - `safe_set_variable()` - Safe variable assignment (prevents code injection)
-- `validate_ip_address()` - Robust IP address validation (IPv4/IPv6)
-- `get_file_mtime()` - File modification time retrieval
-- `is_process_running()` - Process existence checking
-- `log_info()`, `log_warn()`, `log_error()` - Colored console logging
+- `update_config_value()` - Config file updates
+- `check_root()` - Root privilege check (installer scripts)
+- `log_info()`, `log_warn()`, `log_error()` - Colored console logging (stderr/stdout helpers distinct from `log_message` in `logging.sh`)
+- `resolve_lib_dir()` - Library path resolution
 
-**Used By**: `vpn-monitor.sh`, `install.sh`, `uninstall.sh`
+**Used By**: Most library modules, `vpn-monitor.sh`, `install.sh`, `uninstall.sh`, and other root scripts
 
 #### `lib/config.sh`
-**Purpose**: Configuration file loading, validation, and management. Compatibility layer that sources all config modules.
+**Purpose**: Configuration file loading, validation, and management. Aggregate entry point that sources all `lib/config/*.sh` modules.
 
 **Module Structure**: The configuration functionality is organized into focused modules in the `lib/config/` subdirectory:
 - **`lib/config/config_loading.sh`**: Configuration file loading, parsing, and file operations
@@ -1045,13 +1164,13 @@ The system uses a modular library architecture where functionality is organized 
   # LOG_FILE is preserved if filename is not "vpn-monitor.log"
   ```
 
-**Backward Compatibility**: The `lib/config.sh` file serves as a compatibility layer that sources all config modules, ensuring existing code continues to work unchanged. All functions are accessible via `lib/config.sh` as before.
+**Aggregate entry point**: `lib/config.sh` sources every `lib/config/*.sh` module in dependency order so one `source` loads the full configuration subsystem. Submodules remain individually sourceable (e.g. in tests) when they pull in their own dependencies.
 
-**Module Dependency Pattern**: Each config module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `config.sh` entry point sources all modules in dependency order. This design allows modules to be sourced independently while maintaining backward compatibility with existing code that sources `config.sh`.
+**Module Dependency Pattern**: Each config module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `config.sh` entry point sources all modules in dependency order. Callers that need the full API use `config.sh`; narrow tests can source submodules directly.
 
-**Dependencies**: `lib/config_schema.sh`, `lib/logging.sh`, `lib/common.sh`
+**Dependencies**: `lib/constants.sh`, `lib/common.sh`; config submodules integrate `lib/config_schema.sh` and `lib/logging.sh` as needed
 
-**Note**: The module split (completed 2026-01-11) decomposes the original 2393-line monolithic file into 4 focused modules for better organization and maintainability.
+**Note**: The module split (completed 2026-01-11) decomposes the original 2393-line monolithic file into four focused modules under `lib/config/` for better organization and maintainability.
 
 #### `lib/config_schema.sh`
 **Purpose**: Defines configuration schema, validation rules, and default values.
@@ -1087,16 +1206,18 @@ The system uses a modular library architecture where functionality is organized 
 
 **Usage**: Called early in execution flow (`validate_monitor_state()`) to throttle execution if system resources are severely constrained. Exits script gracefully if resources are too constrained to avoid adding load to an already stressed system.
 
+**Statistics**: When `track_resource_check()` / `track_resource_constraint()` from `lib/state/resource_monitoring_stats.sh` are available in the environment (normal `vpn-monitor.sh` path after `state.sh` is sourced), `check_system_resources()` records per-check success/failure and constraint events; `log_resource_monitoring_summary_if_due()` logs an hourly INFO summary. Tracking calls are optional (`command -v`) so resource checks still work if state modules are not loaded.
+
 **Dependencies**: `lib/common.sh`
 
 #### `lib/detection.sh`
-**Purpose**: VPN status detection using multiple methods with automatic fallback. Main entry point that sources all detection modules.
+**Purpose**: VPN status detection using multiple methods with automatic fallback. Aggregate entry point that sources all detection modules.
 
 **Module Structure**: The detection functionality is organized into focused modules in the `lib/detection/` subdirectory:
-- **`lib/detection/network_validation.sh`**: IP validation (IPv4/IPv6), route checks, DNS resolution, interface state checks
+- **`lib/detection/network_validation.sh`**: IP validation (IPv4/IPv6), default LAN ping source (`check_local_ip_on_default_lan`, `add_local_ip_to_default_lan_if_needed`), DNS resolution, interface state checks
 - **`lib/detection/xfrm_detection.sh`**: xfrm state checks, byte counter detection, SA rekey detection, IPsec status fallback. Includes timeout protection (`XFRM_STATE_TIMEOUT=5`) to prevent indefinite hangs during system stress (netlink socket timeouts, XFRM lock contention).
-- **`lib/detection/ping_detection.sh`**: Ping-based connectivity verification, multiple IP support, ping summary logging
-- **`lib/detection/failure_analysis.sh`**: Failure type classification, VPN status determination, network partition detection
+- **`lib/detection/ping_detection.sh`**: Ping-based connectivity verification, multiple IP support, periodic ping summary via `log_ping_summary_if_due()` (`PING_SUMMARY_INTERVAL_MINUTES`, state files `ping_summary_last_time` / `ping_summary_count` under `STATE_DIR`)
+- **`lib/detection/failure_analysis.sh`**: Failure type classification, VPN status determination, network partition detection (`check_network_partition()` — also called from `validate_monitor_state()` in `vpn-monitor.sh` and from recovery orchestration before Tier 2/3 actions)
 - **`lib/detection/system_wide_failure.sh`**: System-wide failure detection and coordination (detects when all/majority of VPNs fail simultaneously)
 
 **Key Functions**:
@@ -1104,8 +1225,10 @@ The system uses a modular library architecture where functionality is organized 
 - `check_xfrm_status()` - Checks Security Associations via `ip xfrm state` (in `xfrm_detection.sh`)
 - `check_ipsec_status()` - Fallback detection via `ipsec status` (in `xfrm_detection.sh`)
 - `check_ping_connectivity()` - Ping-based connectivity verification (in `ping_detection.sh`). When ENABLE_PING_CHECK=1, ping runs for each location; failure is treated as VPN failed.
+- `log_ping_summary_if_due()` - Logs a periodic INFO summary of successful ping checks (in `ping_detection.sh`)
 - `validate_ip_address()` - IP address validation (in `network_validation.sh`)
 - `detect_failure_type()` - Failure type classification (in `failure_analysis.sh`)
+- `check_network_partition()` - DNS/interface partition probe (in `failure_analysis.sh`; shared startup and recovery paths)
 - `detect_system_wide_failure()` - Detects system-wide failure across all locations (in `system_wide_failure.sh`)
 - `should_location_attempt_recovery()` - Determines if location should attempt recovery during system-wide failure (in `system_wide_failure.sh`)
 - `get_system_wide_failure_state()` - Retrieves current system-wide failure state (in `system_wide_failure.sh`)
@@ -1113,20 +1236,20 @@ The system uses a modular library architecture where functionality is organized 
 
 **State Passing Pattern**: The detection system uses a state passing pattern to optimize performance and ensure consistency. Expensive system state checks (like SA existence) are performed once at the source (`check_xfrm_status()`) and passed explicitly to downstream functions (`check_ping_optional()`, `detect_failure_type()`) via function parameters. This eliminates duplicate system calls, reducing `ip xfrm state` calls by 66-75% (from 3 calls to 1 per VPN check cycle) and ensures all functions use the same state snapshot, eliminating temporal inconsistencies. See Design Decision #12 and ADR-0028 for details.
 
-**Module Dependency Pattern**: Each detection module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `detection.sh` entry point sources all modules in dependency order. This design allows modules to be sourced independently while maintaining backward compatibility with existing code that sources `detection.sh`.
+**Module Dependency Pattern**: Each detection module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `detection.sh` entry point sources all modules in dependency order. Callers that need the full API use `detection.sh`; narrow tests can source submodules directly.
 
 **Dependencies**: `lib/logging.sh`, `lib/common.sh`, `lib/state.sh`, `lib/constants.sh`
 
 **Dependency Handling**: `detection.sh` sources `logging.sh` conditionally with fallback functions (`log_message`, `handle_error`) to ensure it works when sourced independently (e.g., during installation by `install.sh`). The fallback functions output to stderr only and provide basic error handling.
 
-**System-Wide Failure Detection**: The system includes system-wide failure detection to identify infrastructure-level issues when multiple VPN locations fail simultaneously. Detection occurs before individual location recovery attempts, allowing coordinated recovery to prevent cascades. The detection mechanism:
-- Checks all locations' VPN status before recovery attempts
-- Compares failure count to configured threshold (default: 100% of locations)
+**System-Wide Failure Detection**: The system includes system-wide failure detection to identify infrastructure-level issues when multiple VPN locations fail simultaneously. Detection occurs in `process_locations()` before individual location recovery attempts, allowing coordinated recovery to prevent cascades. The detection mechanism:
+- Reads each location's failure count from the previous monitoring cycle (one-cycle staleness is intentional; see `process_locations()` in `vpn-monitor.sh`)
+- Compares failing location percentage to configured threshold (default: 100% of locations)
 - Sets system-wide failure state when threshold exceeded
 - Coordinates recovery so only one location (coordinator) attempts recovery
 - Clears system-wide failure state when failures drop below threshold
 
-**Note**: See Design Decision #5 for detection strategy details. The module split (completed 2026-01-15) decomposes the original 3005-line monolithic file into 4 focused modules for better organization and maintainability. System-wide failure detection was added in 2026-01-12.
+**Note**: See Design Decision #5 for detection strategy details. The module split (completed 2026-01-15) decomposes the original 3005-line monolithic file into five focused modules (`network_validation`, `xfrm_detection`, `ping_detection`, `failure_analysis`, `system_wide_failure`) for better organization and maintainability. System-wide failure detection was added in 2026-01-12.
 
 #### `lib/lockfile.sh`
 **Purpose**: Lockfile management to prevent concurrent script execution.
@@ -1139,6 +1262,24 @@ The system uses a modular library architecture where functionality is organized 
 **Dependencies**: `lib/logging.sh`, `lib/common.sh`
 
 **Note**: See Design Decision #2 for implementation details.
+
+#### `lib/control.sh`
+**Purpose**: Operating mode and service control. Aggregate entry point that sources all `lib/control/*.sh` modules. Used by `vpn-monitor-control.sh`; monitor scripts source `lib/control/operating_mode.sh` directly.
+
+**Module Structure**:
+- **`lib/control/operating_mode.sh`**: Persists and checks operating mode in `state/operating_mode` (`running`, `stopped`, `paused`, `observe-only`)
+- **`lib/control/cron_control.sh`**: Cron job install/remove (shared with `install.sh`, `uninstall.sh`, `vpn-monitor-control.sh`)
+- **`lib/control/keepalive_control.sh`**: Keepalive systemd/script start/stop (shared with `install.sh`, `uninstall.sh`, `vpn-monitor-control.sh`)
+
+**Key Functions**:
+- `check_operating_mode()` - Called by `vpn-monitor.sh` and `vpn-monitor-wrapper.sh` after lock acquisition; returns 1 (exit early) for stopped/paused, sets `NO_ESCALATE=1` for observe-only
+- `get_operating_mode()`, `set_operating_mode()` - Read/write mode state atomically
+- `install_vpn_monitor_cron()`, `remove_vpn_monitor_cron()` - Cron management (in `cron_control.sh`)
+- `start_keepalive()`, `stop_keepalive()` - Keepalive service control (in `keepalive_control.sh`)
+
+**Used By**: `vpn-monitor-control.sh` (via `lib/control.sh`); `vpn-monitor.sh` and `vpn-monitor-wrapper.sh` (via `operating_mode.sh` only); `install.sh` / `uninstall.sh` (cron and keepalive helpers)
+
+**Dependencies**: `lib/common.sh`, `lib/logging.sh`, `lib/config/config_loading.sh`
 
 #### `lib/logging.sh`
 **Purpose**: Centralized logging functionality with timestamp and level support.
@@ -1156,7 +1297,7 @@ The system uses a modular library architecture where functionality is organized 
 **Used By**: All modules for consistent logging
 
 #### `lib/recovery.sh`
-**Purpose**: Tiered recovery actions (logging → surgical cleanup → full restart). Compatibility layer that sources all recovery modules.
+**Purpose**: Tiered recovery actions (logging → surgical cleanup → full restart). Aggregate entry point that sources all recovery modules.
 
 **Module Structure**: The recovery functionality is organized into focused modules in the `lib/recovery/` subdirectory:
 - **`lib/recovery/recovery_verification.sh`**: Recovery verification functions (SA re-establishment, byte counter resumption)
@@ -1164,6 +1305,7 @@ The system uses a modular library architecture where functionality is organized 
 - **`lib/recovery/xfrm_recovery.sh`**: xfrm-based recovery operations (per-connection SA deletion, recovery attempts)
 - **`lib/recovery/ipsec_recovery.sh`**: IPsec recovery operations (ipsec reload, ipsec restart)
 - **`lib/recovery/recovery_orchestration.sh`**: Recovery orchestration and coordination (monitor_location, surgical_cleanup, full_restart, recovery strategy selection)
+- **`lib/recovery/constants.sh`**: Recovery-tier and recovery-flow named constants
 
 **Key Functions** (distributed across modules):
 - `monitor_location()` - Main orchestration function (in `recovery_orchestration.sh`)
@@ -1178,21 +1320,21 @@ The system uses a modular library architecture where functionality is organized 
 
 **Recovery Verification**: After xfrm-based recovery actions, the system performs verification to ensure SAs are re-established and byte counters resume. Uses exponential backoff polling (2s → 4s → 8s → 16s intervals) with configurable timeout (`RECOVERY_VERIFY_TIMEOUT`, default: 30 seconds). If verification fails or times out, the system falls back to full IPsec restart/reload. Verification functions are in `recovery_verification.sh`.
 
-**Backward Compatibility**: The `lib/recovery.sh` file serves as a compatibility layer that sources all recovery modules, ensuring existing code continues to work unchanged. All functions are accessible via `lib/recovery.sh` as before.
+**Aggregate entry point**: `lib/recovery.sh` sources every `lib/recovery/*.sh` module in dependency order so one `source` loads the full recovery subsystem.
 
-**Module Dependency Pattern**: Each recovery module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `recovery.sh` entry point sources all modules in dependency order. This design allows modules to be sourced independently while maintaining backward compatibility with existing code that sources `recovery.sh`.
+**Module Dependency Pattern**: Each recovery module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `recovery.sh` entry point sources all modules in dependency order. Callers that need the full API use `recovery.sh`; narrow tests can source submodules directly.
 
 **Dependencies**: `lib/logging.sh`, `lib/state.sh`, `lib/common.sh`, `lib/detection.sh`
 
-**Note**: See Design Decision #3 and Recovery Tier Flow diagram for recovery strategy details. The module split (completed 2026-01-16) decomposes the original 2633-line monolithic file into 5 focused modules for better organization and maintainability.
+**Note**: See Design Decision #3 and Recovery Tier Flow diagram for recovery strategy details. The module split (completed 2026-01-16) decomposes the original 2633-line monolithic file into six files under `lib/recovery/` (five behavior modules plus `constants.sh`) for better organization and maintainability.
 
 #### `lib/state.sh`
-**Purpose**: State file management for failure counters, cooldown periods, and rate limiting. Compatibility layer that sources all state modules.
+**Purpose**: State file management for failure counters, rate limiting, and global state. Aggregate entry point that sources all state modules.
 
 **Module Structure**: The state management functionality is organized into focused modules in the `lib/state/` subdirectory:
 - **`lib/state/state_paths.sh`**: State file path generation, sanitization, and path management utilities
-- **`lib/state/peer_state.sh`**: Per-peer state operations (connection name caching)
-- **`lib/state/global_state.sh`**: Global state operations (cooldown, restart count, network partition state)
+- **`lib/state/peer_state.sh`**: Per-peer/per-location state (failure counts, byte counters, SPI, idle state, recovery method, connection name cache)
+- **`lib/state/global_state.sh`**: Global state operations (restart/tier2 rate-limit timestamps, network partition state)
 - **`lib/state/state_init.sh`**: State initialization and validation functions
 - **`lib/state/network_partition_stats.sh`**: Network partition check statistics tracking (success/failure counting, hourly summary logging)
 - **`lib/state/resource_monitoring_stats.sh`**: Resource monitoring statistics tracking (success/failure counting, hourly summary logging for CPU, RAM, and disk checks)
@@ -1201,13 +1343,14 @@ The system uses a modular library architecture where functionality is organized 
 - `increment_failure()` - Increments per-location failure counter (in `peer_state.sh`)
 - `reset_failure_count()` - Resets per-location failure counter (in `peer_state.sh`)
 - `get_failure_count()` - Retrieves current failure count for a location (in `peer_state.sh`)
-- `check_rate_limit()` - Validates restart rate limiting (in `global_state.sh`)
-- `record_restart()` - Records restart timestamp (in `global_state.sh`)
+- `check_rate_limit()` - Validates Tier 3 restart rate limiting (in `global_state.sh`; optional location for coordinator bypass)
+- `record_restart()` - Records Tier 3 restart timestamp (in `global_state.sh`)
+- `check_tier2_rate_limit()` - Validates Tier 2 recovery rate limiting (in `global_state.sh`)
+- `record_tier2_recovery()` - Records Tier 2 recovery timestamp (in `global_state.sh`)
 - `set_peer_state()` - Updates per-location state (byte counters, SPI, etc.) (in `peer_state.sh`)
 - `get_peer_state()` - Retrieves per-location state values (in `peer_state.sh`)
 - `get_peer_state_file_path()` - Generates state file path with proper sanitization (in `state_paths.sh`)
 - `sanitize_peer_ip()` - Sanitizes IP addresses for use in filenames (in `state_paths.sh`)
-- `sanitize_location_name()` - Sanitizes location names for use in filenames (in `state_paths.sh`)
 - `validate_state_file()` - Validates state file format and detects corruption (in `state_init.sh`)
 - `track_network_partition_check()` - Tracks success/failure statistics for network partition checks (in `network_partition_stats.sh`)
 - `log_network_partition_summary_if_due()` - Logs hourly summary of network partition check statistics (in `network_partition_stats.sh`)
@@ -1222,13 +1365,37 @@ The system uses a modular library architecture where functionality is organized 
 - Per-location state isolation
 - Location-based state file naming (format: `<key>_<location>_<peer_ip>`)
 
-**Backward Compatibility**: The `lib/state.sh` file serves as a compatibility layer that sources all state modules, ensuring existing code continues to work unchanged. All functions are accessible via `lib/state.sh` as before.
+**Aggregate entry point**: `lib/state.sh` sources every `lib/state/*.sh` module in dependency order so one `source` loads the full state subsystem.
 
-**Module Dependency Pattern**: Each state module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `state.sh` entry point sources all modules in dependency order. This design allows modules to be sourced independently while maintaining backward compatibility with existing code that sources `state.sh`.
+**Module Dependency Pattern**: Each state module sources its direct dependencies, making modules independently sourceable (useful for testing). The main `state.sh` entry point sources all modules in dependency order. Callers that need the full API use `state.sh`; narrow tests can source submodules directly.
 
-**Dependencies**: `lib/logging.sh`, `lib/common.sh`
+**Dependencies**: `lib/constants.sh` (required first), `lib/common.sh`
 
-**Note**: See File Structure section and Design Decision #4 for state file details. The module split (completed 2026-01-11) decomposes the original 1404-line monolithic file into 7 focused modules for better organization and maintainability. Network partition statistics tracking and resource monitoring statistics tracking were added as separate modules to handle success/failure counting and hourly summary logging for network partition checks and resource monitoring checks respectively.
+**Note**: See File Structure section and Design Decision #4 for state file details. The module split (completed 2026-01-11) decomposes the original 1404-line monolithic file into six focused modules (`state_paths`, `global_state`, `peer_state`, `state_init`, `network_partition_stats`, `resource_monitoring_stats`) for better organization and maintainability. Network partition statistics tracking and resource monitoring statistics tracking live in the last two modules and handle success/failure counting plus hourly summary logging for partition checks and resource checks respectively.
+
+## Operating Mode Control
+
+The monitor supports persistent operating modes controlled via `vpn-monitor-control.sh` and stored in `state/operating_mode`. This allows operators to halt monitoring, pause during maintenance, or run detection without recovery escalation.
+
+**CLI**: `vpn-monitor-control.sh` with commands `start`, `stop`, `pause`, `observe-only`, and `status`.
+
+**Modes** (persisted in `state/operating_mode` as `mode=`, optional `paused_until=`, `reason=`, `set_by=`):
+
+| Mode | Monitor behavior |
+|------|------------------|
+| `running` | Normal detection and tiered recovery (enable with `vpn-monitor-control.sh start`) |
+| `stopped` | `check_operating_mode()` exits early; cron/wrapper/keepalive removed by `stop` command |
+| `paused` | Exits early until `paused_until` epoch, or indefinitely when `paused_until=0`; timed pause auto-resumes to `running` when expired |
+| `observe-only` (default) | Runs detection and logging; sets `NO_ESCALATE=1` (same recovery effect as `vpn-monitor.sh --fake`). Fresh installs and missing state files use this mode. |
+
+**One-shot dry run**: `vpn-monitor.sh --fake` sets `NO_ESCALATE=1` for a single invocation without changing `state/operating_mode` (useful for manual checks).
+
+**Integration with monitor loop**:
+- `vpn-monitor.sh` → `main()` calls `check_operating_mode()` after `initialize_monitor()`, before `validate_monitor_state()`
+- `vpn-monitor-wrapper.sh` re-checks mode each loop iteration (pause/stop can take effect between sub-minute runs)
+- `stop` / `start` also manage cron entries and keepalive via `lib/control/cron_control.sh` and `lib/control/keepalive_control.sh`
+
+**Remote control**: `manage/control-remote-udm.sh` runs `vpn-monitor-control.sh` over SSH on deployed UDMs.
 
 ## VPN Keepalive Daemon
 
@@ -1243,15 +1410,18 @@ The system includes an optional VPN keepalive daemon (`vpn-keepalive.sh`) that r
 - Script: `vpn-keepalive.sh` (daemon implementation)
 - Configuration: Uses same `vpn-monitor.conf` configuration
 - Operation: Runs continuously, sends pings at configured intervals
+- **Libraries**: Sources `lib/logging.sh`, `lib/config.sh`, and `lib/detection.sh` so keepalive reuses the same ping, DNS, and LAN-source helpers as `vpn-monitor.sh`. This is a **one-way dependency** (keepalive → libraries); `lib/detection` does not source or call `vpn-keepalive.sh` (detection may only log suggestions that reference the keepalive PID file when tunnels look idle).
 - **Log File Separation**: Uses its own log file (`vpn-keepalive.log`) separate from the monitor log (`vpn-monitor.log`). The keepalive script sets `LOG_FILE="${LOGS_DIR}/vpn-keepalive.log"` before calling `load_config()`, and `load_config()` preserves custom log files (see `lib/config.sh` documentation above for LOG_FILE preservation behavior).
 - **Config Reloading**: Automatically reloads configuration every 10 iterations (or every 5 minutes, whichever is longer) to pick up configuration changes without requiring service restart. This allows configuration updates (e.g., adding/removing locations, changing intervals) to take effect automatically.
-- **LOCAL_UDM_IP Support**: Supports `LOCAL_UDM_IP` configuration for proper ping source routing when using `INTERNAL_PEER_IPS`, matching the behavior of `vpn-monitor.sh` ping checks.
+- **LOCAL_UDM_IP Support**: Supports `LOCAL_UDM_IP` configuration for proper ping source routing with location-based internal targets (`LOCATION_<NAME>_INTERNAL`), matching the behavior of `vpn-monitor.sh` ping checks.
 
 **Integration**: Optional component that works alongside the main monitoring script. Can be enabled/disabled separately via systemd.
 
 **Note**: See Design Decision #10 for additional details.
 
 ## Component Interactions
+
+Runtime call graph for `vpn-monitor.sh` (and each `vpn-monitor-wrapper.sh` iteration). Control CLI (`vpn-monitor-control.sh`) is omitted; it writes `state/operating_mode` and manages cron/keepalive out of band.
 
 ```mermaid
 graph TB
@@ -1263,24 +1433,28 @@ graph TB
 
     subgraph "Main Script"
         MainScript[vpn-monitor.sh]
+        WrapperScript[vpn-monitor-wrapper.sh<br/>loops MainScript]
     end
 
     subgraph "Library Modules"
         DetectionLib[lib/detection.sh<br/>check_vpn_status]
-        RecoveryLib[lib/recovery.sh<br/>surgical_cleanup<br/>full_restart<br/>monitor_location]
-        StateLib[lib/state.sh<br/>check_rate_limit]
+        RecoveryLib[lib/recovery.sh<br/>monitor_location<br/>surgical_cleanup<br/>full_restart]
+        StateLib[lib/state.sh<br/>check_rate_limit<br/>check_tier2_rate_limit]
         LockfileLib[lib/lockfile.sh<br/>acquire_lockfile]
-        ConfigLib[lib/config.sh<br/>load_config<br/>parse_location_config]
+        ConfigLib[lib/config.sh<br/>load_config]
         LoggingLib[lib/logging.sh<br/>log_message]
         ResourcesLib[lib/resources.sh<br/>check_system_resources]
-        CommonLib[lib/common.sh<br/>validate_ip_address<br/>get_formatted_timestamp]
+        OperatingModeLib[lib/control/operating_mode.sh<br/>check_operating_mode]
+        CommonLib[lib/common.sh<br/>validate_ip_address]
     end
 
+    WrapperScript --> MainScript
     MainScript --> LockfileLib
     MainScript --> ConfigLib
     MainScript --> StateLib
     MainScript --> LoggingLib
     MainScript --> ResourcesLib
+    MainScript --> OperatingModeLib
     MainScript --> RecoveryLib
 
     RecoveryLib -->|monitor_location| DetectionLib
@@ -1298,6 +1472,8 @@ graph TB
     RecoveryLib --> LoggingLib
 
     StateLib --> LoggingLib
+    ResourcesLib --> LoggingLib
+    OperatingModeLib --> StateLib
     CommonLib --> LoggingLib
 ```
 
@@ -1315,7 +1491,7 @@ The following improvements have been implemented to enhance system reliability a
 
 - **False Positive Recovery Messages Fix** (Issue #17): Recovery messages are now only logged when `failure_count > 0`, preventing false positive recovery messages from stale state files.
 
-- **XFRM Command Timeout Protection** (2026-01-23): Added timeout protection for `ip xfrm state` commands to prevent indefinite hangs during system stress. Commands now timeout after 5 seconds (`XFRM_STATE_TIMEOUT=5`) and gracefully fall back to `ipsec status` when timeouts occur. This prevents detection from appearing as if xfrm is unavailable when commands are actually hanging due to netlink socket timeouts or XFRM lock contention. See "Network Command Timeout Handling" in Error Handling Strategy section and [XFRM_TIMEOUT_ISSUE_RESEARCH.md](../../docs/research/XFRM_TIMEOUT_ISSUE_RESEARCH.md) for details.
+- **XFRM Command Timeout Protection** (2026-01-23): Added timeout protection for `ip xfrm state` commands to prevent indefinite hangs during system stress. Commands now timeout after 5 seconds (`XFRM_STATE_TIMEOUT=5`) and gracefully fall back to `ipsec status` when timeouts occur. This prevents detection from appearing as if xfrm is unavailable when commands are actually hanging due to netlink socket timeouts or XFRM lock contention. See "Network Command Timeout Handling" in Error Handling Strategy section and [IP_XFRM_GUIDE.md](IP_XFRM_GUIDE.md) for details.
 
 ## Key Design Decisions
 
@@ -1338,7 +1514,7 @@ The following improvements have been implemented to enhance system reliability a
   - When triggered: Tier 1 logging continues for monitoring purposes, but Tier 2/3 recovery escalation is skipped
   - Error message logged: "Detection unreliable: Both 'ip' and 'ipsec' commands unavailable - skipping recovery escalation for <location> (<peer_ip>) to prevent false recovery actions"
   - **Rationale**: When detection tools are unavailable, the system cannot reliably determine if a VPN tunnel is actually down or if the detection failure is due to missing tools. Escalating recovery in this scenario could disrupt working VPN connections unnecessarily.
-  - **Implementation**: Implemented in `lib/recovery.sh` in the `handle_vpn_failure()` function. Uses enhanced command availability checking that handles restricted PATH environments (see Design Decision #11).
+  - **Implementation**: Implemented in `lib/recovery/recovery_orchestration.sh` in `determine_recovery_action()`. Uses enhanced command availability checking that handles restricted PATH environments (see Design Decision #11).
   - **Related**: See ADR-0026 for detailed design rationale and ADR-0027 for command availability checking mechanism.
 - **Tier 2 Details**:
   - Default: xfrm-based per-connection recovery (uses `ip xfrm state delete`) if `ENABLE_XFRM_RECOVERY=1` (enabled by default for UDM OS 4.3+) - affects only the failing tunnel
@@ -1373,7 +1549,7 @@ The following improvements have been implemented to enhance system reliability a
   - Single responsibility per module
   - Code reuse across scripts (install, uninstall, monitor)
   - Easier testing and maintenance
-  - Reduced main script from ~1900 lines to ~530 lines
+  - Reduced main script from ~1900 lines to ~628 lines (`vpn-monitor.sh`)
   - Better separation of concerns
 - **Note**: See "Modular Library Architecture" section above for detailed module documentation
 
@@ -1389,14 +1565,16 @@ The following improvements have been implemented to enhance system reliability a
 - **Benefit**: Easier onboarding for new developers, better code understanding, reduced need for external documentation
 
 ### 8. Rate Limiting
-- **Why**: Prevent restart loops if VPN has persistent issues
-- **Implementation**: Track restart timestamps, limit per hour
-- **Benefit**: Protects system from excessive restarts
+- **Why**: Prevent recovery loops if VPN has persistent issues
+- **Implementation**: Sliding-window limits on Tier 2 (`tier2_recovery_count`, `check_tier2_rate_limit()`) and Tier 3 (`restart_count`, `check_rate_limit()`) recovery actions, plus minimum intervals between recoveries (`MIN_TIER2_INTERVAL_SECONDS`, `MIN_RESTART_INTERVAL_SECONDS`). Monitoring continues when limits are hit; only recovery is skipped. During system-wide failures, the coordinator bypasses the Tier 3 window limit in `check_rate_limit()` (minimum interval still enforced).
+- **Benefit**: Protects system from excessive restarts without delaying failure detection
+- **Related**: See [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md). The former cooldown mechanism (which blocked all monitoring) was removed in v0.6.0+.
 
-### 9. Cooldown Period
-- **Why**: Allow VPN to stabilize after restart
-- **Implementation**: Skip checks for configured minutes after restart
-- **Benefit**: Prevents false positives immediately after recovery
+### 9. Minimum Restart Interval (replaces cooldown)
+- **Why**: Prevent rapid-fire Tier 3 recoveries immediately after a restart
+- **Implementation**: `MIN_RESTART_INTERVAL_SECONDS` enforced inside `check_rate_limit()` before Tier 3 actions; timestamps recorded in `restart_count`. No global cooldown file or monitoring blackout.
+- **Benefit**: Same protection against restart storms as the old cooldown, without skipping VPN checks
+- **Related**: Cooldown (`cooldown_until`, `check_cooldown()`) was removed because it blocked monitoring for minutes after recovery. See [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md).
 
 ### 10. VPN Keepalive Daemon (Optional)
 - **Why**: Prevent idle VPN tunnels from triggering false positives
@@ -1462,11 +1640,11 @@ The following improvements have been implemented to enhance system reliability a
    - **Fallback**: If `timeout` command unavailable, run command without wrapper (shouldn't happen on UDM)
    - **Examples**:
      - `ip xfrm state` wrapped with `XFRM_STATE_TIMEOUT` (5 seconds) in `lib/detection/xfrm_detection.sh`. This prevents indefinite hangs during system stress when netlink sockets timeout (12-13 seconds documented) or XFRM lock contention occurs. When timeout occurs, the system logs a warning and gracefully falls back to `ipsec status` for detection.
-     - `ipsec status` wrapped with `IPSEC_STATUS_TIMEOUT` (5 seconds) in `lib/detection/xfrm_detection.sh` and `lib/recovery.sh`
+     - `ipsec status` wrapped with `IPSEC_STATUS_TIMEOUT` (5 seconds) in `lib/detection/xfrm_detection.sh` and `lib/recovery/recovery_verification.sh`
      - `ping` commands wrapped with calculated timeout in `check_ping_connectivity()` (`lib/detection/ping_detection.sh`)
      - `dig` and `nslookup` wrapped with DNS timeout in `check_dns_resolution()` (`lib/detection/network_validation.sh`)
    - **Benefit**: Prevents script from hanging indefinitely when network commands hang due to network issues, system stress, or kernel subsystem lock contention. Ensures predictable execution time and enables graceful fallback to alternative detection methods.
-   - **Related**: See [XFRM_TIMEOUT_ISSUE_RESEARCH.md](../../docs/research/XFRM_TIMEOUT_ISSUE_RESEARCH.md) for detailed analysis of xfrm timeout issues and resolution.
+   - **Related**: See [IP_XFRM_GUIDE.md](IP_XFRM_GUIDE.md) for xfrm timeout behavior and troubleshooting.
 
 ## Performance Considerations
 

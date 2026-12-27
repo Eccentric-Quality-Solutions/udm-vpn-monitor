@@ -9,7 +9,7 @@ This document consolidates code patterns identified from:
 - Code review lessons learned (`CODE_REVIEW_LESSONS_LEARNED.md`)
 - Developer guidelines (`DEVELOPER.md`)
 - Architecture documentation (`ARCHITECTURE.md`)
-- Testing patterns (`BATS_GUIDE.md`)
+- Testing patterns (`docs/testing/BATS_GUIDE.md`)
 - Actual codebase implementation
 
 These patterns should be followed consistently when writing or modifying code in this project.
@@ -44,6 +44,7 @@ These patterns should be followed consistently when writing or modifying code in
 21. [Quoting and Variable Expansion Patterns](#quoting-and-variable-expansion-patterns)
 22. [Script-Specific Patterns](#script-specific-patterns)
 23. [UDM-Specific Constraints](#udm-specific-constraints)
+24. [SSH Connection Management Patterns](#ssh-connection-management-patterns)
 
 ---
 
@@ -56,8 +57,8 @@ These patterns should be followed consistently when writing or modifying code in
 **Pattern:**
 ```bash
 # Use handle_error_or_exit_fake_mode() for fatal errors that need fake mode support
-if [[ ! -f "$CONFIG_FILE" ]] && [[ -z "${EXTERNAL_PEER_IPS:-}" ]]; then
-    handle_error_or_exit_fake_mode "SYSTEM" "Configuration file not found and EXTERNAL_PEER_IPS not set" "${EXIT_CONFIG_ERROR:-2}"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    handle_error_or_exit_fake_mode "SYSTEM" "Configuration file not found: $CONFIG_FILE" "${EXIT_CONFIG_ERROR:-2}"
 fi
 
 # Use die() for truly fatal errors that prevent script execution entirely
@@ -80,6 +81,7 @@ fi
 - `EXIT_PERMISSION_ERROR=4` - Permission error
 - `EXIT_COMMAND_NOT_FOUND=5` - Required command not found
 - `EXIT_STATE_ERROR=6` - State file error
+- `EXIT_MALFORMED_DATA=7` - Malformed or corrupted data (e.g. location data format violation)
 
 ### Pattern: Non-Fatal Errors (Function Should Return Error Code)
 
@@ -154,9 +156,9 @@ if [[ $is_writable -eq 0 ]]; then
     handle_error_or_exit_fake_mode "SYSTEM" "STATE_DIR is not writable: $lockfile_dir" "${EXIT_PERMISSION_ERROR:-4}"
 fi
 
-# ❌ BAD: Manual is_fake_mode() check
+# ❌ BAD: Manual is_fake_mode() check (use handle_error_or_exit_fake_mode instead)
 if is_fake_mode; then
-    handle_error "ERROR" "Config error" 0
+    handle_error "ERROR" "SYSTEM" "Config error" 0
     exit 0
 else
     die "Config error"
@@ -164,14 +166,15 @@ fi
 ```
 
 **Key Points:**
-- Use `handle_error_or_exit_fake_mode()` instead of manual `is_fake_mode()` checks
+- **Preferred (default):** Use `handle_error_or_exit_fake_mode()` for fatal errors that need fake mode support. It logs, returns 1 in fake mode, and dies in normal mode.
+- **Exception only:** Manual `is_fake_mode` branching (see below) when a path must exit 0 in fake mode so tests can `assert_success` and inspect logs. Document the intent in a comment; do not use when tests need `assert_failure`.
 - Standardizes fake mode handling across codebase
 - Fake mode (NO_ESCALATE=1): Logs error and returns 1 (allows caller to decide exit behavior)
 - Normal mode: Logs error and exits with specified exit code
 
 #### Fake Mode Exit Behavior (when to fail vs succeed)
 
-- Execution-blocking and failure-focused (validation failures, route setup failures, permission errors): exit with the appropriate error code in both normal and fake mode so tests can `assert_failure`.
+- Execution-blocking and failure-focused (validation failures, default LAN ping source setup failures, permission errors): exit with the appropriate error code in both normal and fake mode so tests can `assert_failure`.
 - Logging-focused (config parse errors, directory creation failures when testing log format): exit with the error code in normal mode but exit `0` in fake mode so tests can `assert_success` and check log output.
 - Both categories are functionally blocking; the difference is what the test asserts. Document the intent in code comments when the choice is non-obvious.
 
@@ -509,6 +512,44 @@ fi
 - Return error status at end of function if any errors occurred
 - In fake mode, error handlers return 1; in normal mode they exit
 
+### Pattern: Shared Config and XFRM Regex Helpers
+
+**When to Use:** Listing config variable names, parsing SPI from xfrm lines, or grepping xfrm SA/policy headers by peer IP
+
+**Pattern:**
+```bash
+# Comment / config value helpers
+is_config_comment_line "$line"
+config_value_needs_quoting "$default_val"
+
+# List assignment names (same parse rules as safe_parse; quiet mode skips invalid lines)
+list_config_variable_names "$config_file"
+
+# Version extraction
+extract_script_version "$script_file"
+extract_file_version_comment "$lib_file"
+parse_script_version_line "$grep_line"
+
+# Integer / flag predicates
+is_positive_integer "$jobs"
+is_binary_flag "$state_value"
+
+# Extract SPI from one xfrm line (validates with validate_spi_format)
+spi=$(extract_spi_from_xfrm_line "$line")
+
+# Grep xfrm output for forward/reverse SA headers (IP escaped internally)
+grep -E "$(build_xfrm_forward_dst_grep_pattern "$peer_ip")" <<<"$xfrm_output"
+grep -E "$(build_xfrm_reverse_src_grep_pattern "$peer_ip")" <<<"$xfrm_output"
+```
+
+**Key Points:**
+- Use `is_config_comment_line()` instead of bare `^#` or `^[[:space:]]*#`
+- Prefer `list_config_variable_names()` over inline assignment regex when only names are needed
+- Use `parse_assignment()` when you need name **and** value
+- Use `config_value_needs_quoting()` for default-value display in check/compare-config
+- Use `extract_spi_from_xfrm_line()` for line parsing; `validate_spi_format()` for values already extracted
+- XFRM grep builders live in `lib/common.sh` alongside `escape_sed_regex()`
+
 ---
 
 ## File Operation Patterns
@@ -532,7 +573,9 @@ value=$(cat "$file" 2>/dev/null || echo "default")  # Can still hang!
 
 **Key Points:**
 - Always use `file_exists_and_readable` before file read operations
-- Error suppression (`2>/dev/null`) does NOT prevent hangs on unreadable files
+- `cat` after a successful readability check is correct; `2>/dev/null` alone without the check does NOT prevent hangs
+- Prefer `read_counter_file()` / `read_validated_state_file()` for state files — they wrap the readability check internally
+- Error suppression (`2>/dev/null`) does NOT prevent hangs on unreadable files when used without the check
 - Provide sensible defaults when files are unreadable
 - Log warnings but don't fail the script
 
@@ -575,6 +618,10 @@ fi
 - Ensures files are never partially written
 - Prevents race conditions during concurrent access
 - Use `atomic_write_file()` helper function when available
+
+**Known exceptions (not atomic single-value writes):**
+- **Append-only timestamp list files** (`RESTART_COUNT_FILE`, `TIER2_RECOVERY_COUNT_FILE`): use `printf '%s\n' "$timestamp" >>"$file"` in `record_restart()` / `record_tier2_recovery()`. Compaction at startup (`compact_timestamp_list_file`) rewrites the full file atomically via `atomic_write_file()`.
+- Do not pass a third `"append"` argument to `atomic_write_file()` — it accepts only path and content.
 
 **Implementation:**
 1. Write to temporary file (`$file.tmp`)
@@ -666,21 +713,21 @@ atomic_write_file "$file" "$content"
 ```bash
 # ✅ GOOD: Clean up temp file even if operation fails
 if ! awk -v cutoff="$one_day_ago" '$1 > cutoff' "$file" >"${file}.tmp" 2>/dev/null; then
-    handle_error "WARNING" "Failed to filter file"
+    handle_error "WARNING" "SYSTEM" "Failed to filter file"
     rm -f "${file}.tmp" 2>/dev/null || true  # Clean up on error
     return 1
 fi
 
 # Atomic move
 if ! mv "${file}.tmp" "$file" 2>/dev/null; then
-    handle_error "WARNING" "Failed to update file"
+    handle_error "WARNING" "SYSTEM" "Failed to update file"
     rm -f "${file}.tmp" 2>/dev/null || true  # Clean up on error
     return 1
 fi
 
 # ❌ BAD: Don't clean up temp file on error (leaves orphaned files)
 if ! awk -v cutoff="$one_day_ago" '$1 > cutoff' "$file" >"${file}.tmp" 2>/dev/null; then
-    handle_error "WARNING" "Failed to filter file"
+    handle_error "WARNING" "SYSTEM" "Failed to filter file"
     return 1  # Bug: ${file}.tmp left behind!
 fi
 ```
@@ -1140,6 +1187,53 @@ fi
 - Naming conventions are enforced by `get_peer_state_file_path()`
 - Never construct state file paths directly - always use the abstraction layer
 
+### Pattern: Timestamp List File Compaction
+
+**When to Use:** Append-only timestamp list files used for rate limiting (e.g. restart and Tier 2 recovery counts) that can grow without bound
+
+**Pattern:**
+```bash
+# Called once per monitor run at startup (under main lock)
+compact_restart_count_file
+compact_tier2_recovery_count_file
+
+# Shared implementation for any 24-hour timestamp list file
+compact_timestamp_list_file "$file_path" "file label for errors"
+```
+
+**Implementation (`compact_timestamp_list_file` in `lib/state/global_state.sh`):**
+1. Skip if path is empty or file is missing/unreadable
+2. Filter lines with `awk -v cutoff="$one_day_ago" '$1 > cutoff'` (24-hour window via `SECONDS_PER_DAY`)
+3. If no timestamps remain: `rm -f` the file (do not write empty content — `atomic_write_file ""` leaves a newline and fails timestamp-list validation)
+4. Else: `atomic_write_file` with filtered content; log WARNING on write failure (non-fatal)
+
+**Key Points:**
+- Domain wrappers (`compact_restart_count_file`, `compact_tier2_recovery_count_file`) pass file path and label only
+- Append-only recording stays separate (`record_restart`, `record_tier2_recovery`) to avoid read-modify-write races
+- Rate-limit checks use the same `awk` cutoff filter but read/count only; do not merge with compaction unless a third duplicate appears
+
+### Pattern: Validated Single-Value State Files
+
+**When to Use:** Reading or writing global binary flags (0/1) or integer timestamps stored in a single-value state file
+
+**Pattern:**
+```bash
+# Read with automatic corruption recovery
+state=$(read_validated_state_file "$state_file" "0" "Network partition state file" "binary")
+timestamp=$(read_validated_state_file "$timestamp_file" "0" "System-wide failure timestamp file" "integer")
+
+# Write with validation and atomic write
+write_validated_state_file "$state_file" "$state_value" "network partition state" "binary"
+write_validated_state_file "$timestamp_file" "$timestamp_value" "system-wide failure timestamp" "integer"
+```
+
+**Key Points:**
+- Helpers live in `lib/state/global_state.sh`; domain wrappers resolve paths and apply side effects
+- `"binary"` format accepts only `0` or `1`; `"integer"` accepts non-negative integers
+- Empty read path returns default; empty write path returns failure
+- Corrupted files are recovered via `recover_corrupted_state_file` with the supplied default
+- Do not merge with `get_peer_state` — peer state has key-specific validation and timeout-wrapped reads
+
 ### Pattern: State File Format Validation
 
 **When to Use:** Reading state files to detect corruption
@@ -1153,12 +1247,17 @@ if ! validate_state_file "$state_file" "integer"; then
     recover_corrupted_state_file "$state_file" "integer" "0"
 fi
 
-# Read validated state file
-value=$(cat "$state_file" 2>/dev/null || echo "0")
+# Read validated state file (only after readability check)
+if file_exists_and_readable "$state_file"; then
+    value=$(cat "$state_file" 2>/dev/null || echo "0")
+else
+    value="0"
+fi
 ```
 
 **Key Points:**
 - Validate state file format before reading (integer, timestamp, timestamp_list)
+- Always use `file_exists_and_readable` before `cat` (see "Check Readability Before File Operations")
 - Corrupted files are automatically detected, backed up, and recovered with safe defaults
 - Format validation ensures files contain expected data types and structures
 - Recovery mechanism preserves corrupted files for analysis while resetting to safe defaults
@@ -1174,11 +1273,11 @@ validate_state() {
     local validation_failed=0
     
     if ! validate_state_file "$state_file" "integer"; then
-        handle_error "WARNING" "State file corrupted, recovering: $state_file" 0
+        handle_error "WARNING" "SYSTEM" "State file corrupted, recovering: $state_file" 0
         if ! recover_corrupted_state_file "$state_file" "0" "integer"; then
             # Recovery failed (e.g., backup failed), mark validation as failed
             validation_failed=1
-            handle_error "ERROR" "Recovery failed, corrupted file preserved: $state_file" 0
+            handle_error "ERROR" "SYSTEM" "Recovery failed, corrupted file preserved: $state_file" 0
         fi
     fi
     
@@ -1193,7 +1292,7 @@ get_peer_state() {
     if file_exists_and_readable "$state_file"; then
         local value=$(cat "$state_file" 2>/dev/null || echo "$default_value")
         if [[ ! "$value" =~ ^[0-9]+$ ]]; then
-            handle_error "WARNING" "Corrupted peer state file (recovering): $state_file" 0
+            handle_error "WARNING" "SYSTEM" "Corrupted peer state file (recovering): $state_file" 0
             recover_corrupted_state_file "$state_file" "$default_value" "integer"
             # Continue with default value even if recovery fails
             # Corrupted file is preserved for later analysis
@@ -1409,7 +1508,7 @@ check_ping_if_enabled() {
 
 ### Pattern: Use Validation Functions Instead of Inline Regex
 
-**When to Use:** Always when validating input (IPs, timestamps, etc.)
+**When to Use:** Validating **config, user, or network input** (IPs, timestamps, etc.). Not for parsing trusted tool/kernel output — see "Shared Config and XFRM Regex Helpers" below.
 
 **Pattern:**
 ```bash
@@ -1425,7 +1524,7 @@ fi
 ```
 
 **Key Points:**
-- Always use existing validation functions instead of inline regex patterns
+- Use validation functions for **input**; use shared xfrm/config regex helpers for **structured output**
 - Validation functions provide consistent validation logic
 - Include proper range checks (not just format matching)
 - Handle edge cases (empty strings, etc.)
@@ -1433,9 +1532,13 @@ fi
 - More secure (proper validation prevents injection attacks)
 
 **Available Validation Functions:**
+- `is_non_negative_integer()` - Validates strings contain only ASCII digits (`REGEX_NON_NEGATIVE_INTEGER`)
+- `is_affirmative_reply()` - Validates prompt replies; requires full word "yes" (case-insensitive), bare "y" rejected (`REGEX_AFFIRMATIVE_REPLY`)
+- `is_location_external_var()` / `is_location_internal_var()` / `is_location_var()` - Validates location config variable names (`REGEX_LOCATION_*_VAR` in `lib/constants.sh`)
+- `grep_non_negative_integer_lines()` - grep wrapper using the same integer pattern (pipelines/local reads only; with `run_with_timeout`, use `grep -qE "${REGEX_NON_NEGATIVE_INTEGER}"` because `timeout(1)` cannot exec shell functions)
 - `validate_ipv4()` - Validates IPv4 addresses with octet range checks
 - `validate_ip_address()` - Validates IPv4 or IPv6 addresses
-- `validate_timestamp()` - Validates Unix timestamps (0 to year 2100)
+- `validate_timestamp()` - Validates Unix timestamps (0 to year 2100); uses `is_non_negative_integer()` internally
 - `validate_state_file()` - Validates state file format (integer, timestamp, timestamp_list)
 
 ### Pattern: Use Supplementary Diagnostics to Reduce False Positives
@@ -1469,12 +1572,12 @@ if [[ "$current_bytes" -eq 0 ]]; then
             fi
         else
             # Ping check disabled or internal_peer_ip not provided - fail-safe behavior
-            handle_error "WARNING" "VPN suspect: SA exists but bytes=0 (first check, may be idle, ping check disabled)"
+            handle_error "WARNING" "SYSTEM" "VPN suspect: SA exists but bytes=0 (first check, may be idle, ping check disabled)"
             return 1
         fi
     else
         # Bytes dropped to zero after previously having traffic - likely broken
-        handle_error "WARNING" "VPN suspect: SA exists but bytes dropped to 0 (was $last_bytes)"
+        handle_error "WARNING" "SYSTEM" "VPN suspect: SA exists but bytes dropped to 0 (was $last_bytes)"
         return 1
     fi
 fi
@@ -1483,7 +1586,7 @@ fi
 if [[ "$current_bytes" -eq 0 ]]; then
     if [[ "$last_bytes" -eq 0 ]]; then
         # First check with zero bytes - fails immediately (false positive for idle VPNs)
-        handle_error "WARNING" "VPN suspect: SA exists but bytes=0 (first check, may be idle)"
+        handle_error "WARNING" "SYSTEM" "VPN suspect: SA exists but bytes=0 (first check, may be idle)"
         return 1  # ← False positive for newly established idle VPNs
     fi
 fi
@@ -1576,14 +1679,11 @@ check_vpn_status() {
 - **Notes**: Dependencies, requirements, warnings, implementation details
 
 **Key Points:**
-- All functions must have documentation blocks before their definition
-- Documentation must include required sections: Arguments, Returns
-- Optional but recommended: Side effects, Examples, Notes
+- All functions should have documentation blocks before their definition
+- Documentation should include Arguments and Returns where non-obvious; optional: Side effects, Examples, Notes
 - Use consistent format across all functions
-- Documentation is enforced by `scripts/check-documentation.sh` pre-commit hook
-- The documentation checker shows all errors at once (not just the first error) for better developer experience
-- Fallback functions in library files (used when primary libraries fail to load) must also be documented
-- Nested functions (defined inside other functions) must be documented as they're part of the public API
+- Fallback functions in library files (used when primary libraries fail to load) should also be documented
+- Nested functions (defined inside other functions) should be documented when they carry non-obvious behavior
 
 ---
 
@@ -1979,7 +2079,7 @@ if external_peer_ip=$(get_location_external_ip "$location_name" 2>/dev/null); th
     # Use external_peer_ip
 else
     # Handle error: location not found or extraction failed
-    handle_error "WARNING" "$location_name" "Failed to get external IP"
+    handle_error "WARNING" "$location_name" "Failed to get external IP" 0
     continue  # or return, depending on context
 fi
 
@@ -1997,7 +2097,7 @@ local external_peer_ip="${LOCATIONS[$location_name]}"
 
 **Related Patterns:**
 - See `CODE_REVIEW_LESSONS_LEARNED.md` section 24 for detailed examples and rationale
-- See `lib/recovery.sh:verify_ipsec_connections_active()` for correct pattern
+- See `lib/recovery/recovery_verification.sh:verify_ipsec_connections_active()` for correct pattern
 - `LOCATIONS` format: `"external:IP|internal:IPs"` (pipe separator)
 
 ### Pattern: Schema-Based Configuration Validation
@@ -2089,7 +2189,8 @@ log_message "ERROR" "NYC" "Failed to restart VPN for NYC"
 - Log levels: INFO, WARNING, ERROR, DEBUG
 - Format: `[YYYY-MM-DD HH:MM:SS] [LEVEL] PREFIX: message`
 - PREFIX is either a location name (e.g., "NYC") or "SYSTEM" for system-level messages
-- All messages must have a prefix (defaults to "SYSTEM" if not provided)
+- Prefix is **required** for `log_message()` — pass `"SYSTEM"` explicitly for system-level messages
+- `handle_error()` requires prefix as its second argument; if prefix is empty (bug), it falls back to `"SYSTEM"` and logs a bug warning
 - Log file write errors don't fail the script (resilient logging)
 - DEBUG messages only output if DEBUG=1
 - INFO messages output to stderr when running interactively (TTY attached)
@@ -2140,11 +2241,12 @@ source "${MODULE_DIR}/module.sh" 2>/dev/null || {
 **Pattern:**
 ```bash
 # ✅ GOOD: Return early on error, only log success when operation succeeds
+# Append-only timestamp lists use >> (see "Known exceptions" under Atomic File Writes)
 record_restart() {
     local timestamp
     timestamp=$(get_unix_timestamp)
-    if ! atomic_write_file "$RESTART_COUNT_FILE" "$timestamp" "append"; then
-        handle_error "ERROR" "SYSTEM" "Failed to record restart (file: $RESTART_COUNT_FILE)" 0
+    if ! (printf '%s\n' "$timestamp" >>"$RESTART_COUNT_FILE" 2>/dev/null); then
+        handle_error "WARNING" "SYSTEM" "Failed to record restart timestamp in $RESTART_COUNT_FILE"
         return 0  # Return early - don't log success
     fi
     log_message "INFO" "SYSTEM" "Restart recorded at $timestamp"  # Only logs on success
@@ -2154,8 +2256,8 @@ record_restart() {
 record_restart() {
     local timestamp
     timestamp=$(get_unix_timestamp)
-    if ! atomic_write_file "$RESTART_COUNT_FILE" "$timestamp" "append"; then
-        handle_error "ERROR" "SYSTEM" "Failed to record restart" 0
+    if ! (printf '%s\n' "$timestamp" >>"$RESTART_COUNT_FILE" 2>/dev/null); then
+        handle_error "WARNING" "SYSTEM" "Failed to record restart timestamp in $RESTART_COUNT_FILE"
         # Bug: Function continues and logs success below!
     fi
     log_message "INFO" "SYSTEM" "Restart recorded at $timestamp"  # Wrong! Logs even on failure
@@ -2244,49 +2346,62 @@ source "${LIB_DIR}/config.sh"
 
 **Pattern:**
 ```bash
-# Main module file (lib/recovery.sh) - Compatibility layer
+# Main module file (lib/recovery.sh) - Aggregate entry point
 #!/bin/bash
 #
 # Recovery actions for UDM VPN Monitor
-# This file serves as a compatibility layer that sources the decomposed
-# recovery modules. All recovery functionality has been moved to lib/recovery/
-# subdirectory for better organization and maintainability.
+# Aggregate entry point: sources the decomposed recovery modules in dependency
+# order. Implementation lives under lib/recovery/ for organization and testing.
 #
 
 # Determine lib directory (where this file is located)
-LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RECOVERY_DIR="${LIB_DIR}/recovery"
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" 2>/dev/null || {
+    echo "ERROR: Cannot determine lib directory from ${BASH_SOURCE[0]:-<unknown>}" >&2
+    exit 1
+}
 
-# Source all recovery modules in dependency order
+RECOVERY_DIR="${LIB_DIR}/recovery"
+if [[ ! -d "${RECOVERY_DIR}" ]]; then
+    echo "ERROR: Recovery module directory does not exist: ${RECOVERY_DIR}" >&2
+    exit 1
+fi
+
+# Source common.sh for log_module_error (same pattern as lib/detection.sh)
+# shellcheck source=lib/common.sh
+source "${LIB_DIR}/common.sh"
+
+# Source all recovery modules in dependency order — fail fast on any missing submodule
 # shellcheck source=lib/recovery/recovery_verification.sh
-source "${RECOVERY_DIR}/recovery_verification.sh" 2>/dev/null || {
-    echo "Warning: Failed to source recovery_verification.sh" >&2
+source "${RECOVERY_DIR}/recovery_verification.sh" || {
+    log_module_error "Failed to source recovery/recovery_verification.sh"
+    exit 1
 }
 
 # shellcheck source=lib/recovery/recovery_state.sh
-source "${RECOVERY_DIR}/recovery_state.sh" 2>/dev/null || {
-    echo "Warning: Failed to source recovery_state.sh" >&2
+source "${RECOVERY_DIR}/recovery_state.sh" || {
+    log_module_error "Failed to source recovery/recovery_state.sh"
+    exit 1
 }
 
-# ... source other modules ...
+# ... source other modules with the same || { log_module_error; exit 1; } pattern ...
 ```
 
 **Module Structure:**
-- **Main module file** (`lib/recovery.sh`): Compatibility layer that sources all submodules
+- **Main module file** (`lib/recovery.sh`): Aggregate entry point that sources all submodules
 - **Subdirectory** (`lib/recovery/`): Contains focused modules with single responsibilities
 - **Module naming**: Use descriptive names that indicate purpose (e.g., `recovery_verification.sh`, `xfrm_recovery.sh`)
 
 **Decomposition Guidelines:**
 1. **Single Responsibility**: Each module should have one clear purpose
 2. **Dependency Order**: Source modules in dependency order (dependencies first)
-3. **Backward Compatibility**: Main module file serves as compatibility layer
+3. **Aggregate entry point**: Main module file sources all submodules in dependency order
 4. **Independent Sourceability**: Each module should be independently sourceable (useful for testing)
 5. **Fail Fast**: Modules should fail fast if dependencies can't be sourced - this is better than silent degradation
 
 **Module Organization Example:**
 ```
 lib/
-├── recovery.sh                    # Compatibility layer (sources all modules)
+├── recovery.sh                    # Aggregate entry (sources all modules)
 └── recovery/                      # Recovery module subdirectory
     ├── recovery_verification.sh  # Verification functions
     ├── recovery_state.sh         # State management
@@ -2299,11 +2414,11 @@ lib/
 - **Maintainability**: Smaller, focused files are easier to understand and modify
 - **Organization**: Related functionality grouped together
 - **Testability**: Modules can be tested independently
-- **Backward Compatibility**: Existing code continues to work unchanged
+- **Stable import surface**: One `source` loads the full subsystem without listing every submodule
 - **Clear Dependencies**: Module structure makes dependencies explicit
 
 **Key Points:**
-- Keep main module file as compatibility layer (don't remove it)
+- Keep the main module file as the aggregate entry point (don't remove it)
 - Source modules in dependency order
 - Use descriptive module names
 - Each module should be independently sourceable
@@ -2765,7 +2880,7 @@ else
         return 0
     else
         # Process still running but we couldn't send signal - real error
-        handle_error "ERROR" "Failed to stop daemon" 1
+        handle_error "ERROR" "SYSTEM" "Failed to stop daemon" 1
     fi
 fi
 
@@ -2774,7 +2889,7 @@ if kill -TERM "$pid" 2>/dev/null; then
     # ... wait logic ...
 else
     # Always fails even if process already exited
-    handle_error "ERROR" "Failed to stop daemon" 1
+    handle_error "ERROR" "SYSTEM" "Failed to stop daemon" 1
 fi
 ```
 
@@ -3130,43 +3245,45 @@ fi
 
 **Pattern:**
 ```bash
-# ✅ GOOD: Extract duplicate awk script to helper function
+# ✅ GOOD: Deduplicate SA blocks by composite key (header + SPI), not header alone
+# Multiple SAs can share src/dst during rekey — see CODE_REVIEW_LESSONS_LEARNED summary item 30
 deduplicate_sa_blocks() {
     awk '
-        BEGIN { in_block = 0 }
+        BEGIN { in_block = 0; current_header = ""; current_spi = "" }
         /^src[[:space:]]+/ {
-            header = $0
-            if (header in seen_headers) {
-                in_block = 0
-                next
+            if (in_block == 1 && current_header != "" && current_spi != "") {
+                sa_key = current_header "|" current_spi
+                if (!(sa_key in seen_sas)) { seen_sas[sa_key] = 1; print saved_block }
             }
-            seen_headers[header] = 1
-            in_block = 1
-            print
-            next
+            current_header = $0; current_spi = ""; saved_block = $0; in_block = 1; next
         }
         in_block == 1 {
-            print
+            if (current_spi == "" && match($0, /spi[[:space:]]+(0x[0-9a-fA-F]+|[0-9]+)/)) {
+                current_spi = substr($0, RSTART, RLENGTH); gsub(/^spi[[:space:]]+/, "", current_spi)
+            }
+            saved_block = saved_block "\n" $0
+        }
+        END {
+            if (in_block == 1 && current_header != "" && current_spi != "") {
+                sa_key = current_header "|" current_spi
+                if (!(sa_key in seen_sas)) { print saved_block }
+            }
         }
     '
 }
+```
 
+Reference implementation: `lib/detection/xfrm_detection.sh:deduplicate_sa_blocks()`
+
+```bash
 # Use helper function in multiple places
 if [[ -n "$forward_output" ]] && [[ -n "$reverse_output" ]]; then
     local combined="${forward_output}"$'\n'"${reverse_output}"
     xfrm_output=$(echo "$combined" | deduplicate_sa_blocks)
 fi
 
+# ❌ BAD: Deduplicate by src/dst header only (drops distinct SPIs)
 # ❌ BAD: Duplicate awk script in multiple places
-if [[ -n "$forward_output" ]] && [[ -n "$reverse_output" ]]; then
-    local combined="${forward_output}"$'\n'"${reverse_output}"
-    xfrm_output=$(echo "$combined" | awk '
-        BEGIN { in_block = 0 }
-        /^src[[:space:]]+/ {
-            # ... duplicate logic ...
-        }
-    ')
-fi
 # Later in same function:
 if [[ -n "$forward_output" ]] && [[ -n "$reverse_output" ]]; then
     echo "$combined" | awk '
@@ -3180,6 +3297,7 @@ fi
 
 **Key Points:**
 - When awk scripts are duplicated, extract to a helper function
+- **SA deduplication:** use composite keys (src/dst header + SPI), not src/dst alone — summary item 30 in `CODE_REVIEW_LESSONS_LEARNED.md`
 - Helper functions can be defined in the same file or in a shared module
 - Use descriptive function names that explain what the awk script does
 - If the awk script is only used in one function, consider using a here-document variable
@@ -3187,7 +3305,7 @@ fi
 
 **Related Patterns:**
 - See `CODE_REVIEW_LESSONS_LEARNED.md` section 6 for code duplication detection patterns
-- See TODO.md item 3 for current duplication in `get_xfrm_state_for_peer()`
+- When refactoring duplicated awk used by `get_xfrm_state_for_peer()`, compare call sites in `lib/detection/xfrm_detection.sh` (and related helpers) so behavior stays consistent
 
 ### Pattern: Character-by-Character Parsing for Complex Syntax
 
@@ -3628,7 +3746,7 @@ readonly XFRM_RECOVERY_SLEEP_SECONDS=3  # Error if already set!
 - Use conditional readonly (`[[ -z "${VAR:-}" ]] && readonly VAR=value`) when modules may be sourced multiple times
 - **Constants files should be idempotent** - use conditional readonly even in constants files, as they may be sourced from multiple modules
 - Prevents "readonly variable already set" errors
-- Allows modules to have fallback constants if constants.sh isn't available
+- **Bundled loaders** (`lib/config.sh`, `lib/state.sh`): require `lib/constants.sh`; they exit if it is missing or fails to load (no inline duplicate defaults). Nested modules may still rely on conditional `readonly` because `constants.sh` is idempotent.
 - Example: `lib/recovery/constants.sh` uses conditional readonly because it's sourced by multiple recovery modules
 
 ### Pattern: Default Parameter Values
@@ -3640,7 +3758,7 @@ readonly XFRM_RECOVERY_SLEEP_SECONDS=3  # Error if already set!
 # ✅ GOOD: Use parameter expansion with defaults
 check_lockfile() {
     local lockfile="${1:-$LOCKFILE}"  # Use $1 if provided, else $LOCKFILE
-    local timeout="${2:-$LOCKFILE_TIMEOUT_DEFAULT}"  # Use $2 if provided, else default
+    local staleness_seconds="${2:-300}"  # Example default; production uses LOCKFILE_TIMEOUT (config) and LOCKFILE_MAX_AGE_SECONDS (lib/lockfile.sh)
     # ...
 }
 
@@ -3833,6 +3951,7 @@ set -euo pipefail
 - Use in main scripts (`install.sh`, `vpn-monitor.sh`, `run_tests.sh`)
 - **Do NOT use in library modules** (`lib/*.sh`) - they are sourced and strict mode would affect caller
 - Library modules should handle errors gracefully and return error codes
+- With `pipefail`, a pipeline's exit status is the **last** command's — see next pattern if you need the first command's status
 
 **When NOT to Use:**
 - Library modules that are sourced (would affect caller's error handling)
@@ -3855,6 +3974,33 @@ fi
 #!/bin/bash
 set -euo pipefail  # BAD: Affects scripts that source this module!
 ```
+
+### Pattern: Avoid Masking Command Failures in Pipelines
+
+**When to Use:** Under `set -e` / `pipefail`, when the first command in a pipeline must not be masked by a later command (e.g. `ip xfrm state | grep`)
+
+**Pattern:**
+```bash
+# ❌ BAD: ip failure masked if grep finds no match (grep exits 0) or vice versa
+ip xfrm state 2>/dev/null | grep -E "$pattern" || true
+
+# ✅ GOOD: Capture first command status, then filter output
+local xfrm_output=""
+local xfrm_rc=0
+xfrm_output=$(ip xfrm state 2>/dev/null) || xfrm_rc=$?
+if [[ $xfrm_rc -ne 0 ]]; then
+    handle_error "WARNING" "$location_name" "ip xfrm state failed (rc=$xfrm_rc)"
+    return 1
+fi
+grep -E "$pattern" <<<"$xfrm_output" || true  # no match is OK when expected
+```
+
+**Key Points:**
+- Run the critical command first; capture output and exit code
+- Apply filters on captured output when grep's exit code is not the signal you need
+- Use `|| true` on grep only when "no match" is expected and acceptable
+
+**Related:** `CODE_REVIEW_LESSONS_LEARNED.md` summary item 41; `lib/recovery/xfrm_recovery.sh` pre-delete diagnostic
 
 ### Pattern: Handle Errors Explicitly When Strict Mode Would Exit
 
@@ -3932,6 +4078,7 @@ rm -rf "$INSTALL_DIR"  # Dangerous if INSTALL_DIR is wrong!
 ```
 
 **Key Points:**
+- `uninstall.sh` uses `log_error()` from `lib/common.sh` for user-facing stderr during uninstall; monitor code uses `log_message "ERROR" "SYSTEM" "..."` — both are acceptable in their contexts
 - Always validate paths before performing destructive operations (`rm -rf`, `rm -f`)
 - Check that paths are not empty before use
 - Validate paths match expected values exactly (exact string match, not prefix)
@@ -4185,6 +4332,55 @@ EOF
 ## Script-Specific Patterns
 
 This section covers patterns specific to standalone scripts and script execution. Some related patterns may also appear in other sections (e.g., "Process Substitution" in Loop and Iteration Patterns, "Fallback Function Definitions" in Module Organization Patterns).
+
+### Pattern: Entry Script Structure (`main()` and `BASH_SOURCE` Guard)
+
+**When to Use:** All root-level and `scripts/` entry scripts (executables, not `lib/` modules)
+
+**Pattern:**
+```bash
+#!/bin/bash
+set -euo pipefail
+
+# ... globals, source lib/, function definitions ...
+
+main() {
+    # Parse args, validate, run workflow, exit with appropriate code
+}
+
+# ✅ GOOD (default): execute-only entry script
+main "$@"
+
+# ✅ GOOD (rare): sourceable entry script — only when tests or another script must
+# source this file to call functions without running main
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi
+
+# ❌ BAD: top-level workflow with no main() — hard to read and risky if ever sourced
+parse_args "$@"
+validate_config
+run_monitor  # runs at source time if file is sourced
+
+# ❌ BAD: guard on every script "for consistency" when nothing sources the file
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi
+# (adds noise with no benefit when the script is execute-only)
+```
+
+**Key Points:**
+- **Use `main()` for structure** in entry scripts (`vpn-monitor.sh`, `install.sh`, `check-config.sh`, etc.) — keeps top-level scope to setup and one call site
+- **Default invocation:** `main "$@"` at the bottom (or `acquire_lockfile main "$@"` when a lock wraps the whole run)
+- **Add the `BASH_SOURCE` guard only when the script must be sourceable without running `main`** — rare; current example: `uninstall.sh` (tests source it to call `validate_install_dir_safety()` without executing uninstall)
+- **Prefer moving shared logic to `lib/`** instead of making entry scripts dual-purpose; tests should source `lib/` modules, not production entry scripts
+- **Do not source** `vpn-monitor.sh`, `install.sh`, or similar — they perform side effects at load time (sourcing, lock acquisition). Run with `bash script.sh` or `./script.sh`
+- Library modules (`lib/*.sh`) define functions only; never call `main` or use a `BASH_SOURCE` guard
+
+**Examples in this codebase:**
+- Execute-only: `install.sh`, `check-config.sh`, `check-utilities.sh` → `main "$@"`
+- Lock-wrapped: `vpn-monitor.sh` → `acquire_lockfile main "$@"`
+- Sourceable exception: `uninstall.sh` → `if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi`
 
 ### Pattern: Command-Line Argument Parsing
 
@@ -4528,6 +4724,188 @@ source "${LIB_DIR}/common.sh"
 
 ---
 
+## Cron Job Management (`lib/control/cron_control.sh`)
+
+**When to Use:** Any script that installs, updates, or removes the vpn-monitor crontab entry.
+
+**Single source of truth:** `lib/control/cron_control.sh` (sourced via `lib/control.sh` or directly with `logging.sh` + `config_loading.sh`). Do not reimplement cron parse/install/remove in `install.sh`, `uninstall.sh`, or manage scripts.
+
+| Caller | Functions used |
+|--------|----------------|
+| `install.sh` | `install_vpn_monitor_cron` (optional 2nd arg: variable name for install summary text) |
+| `uninstall.sh` | `has_vpn_monitor_cron_entry`, `remove_vpn_monitor_cron` |
+| `vpn-monitor-control.sh` | `install_vpn_monitor_cron`, `remove_vpn_monitor_cron` |
+
+**Pattern:**
+```bash
+# Install / update (reads CRON_SCHEDULE + ENABLE_MONITOR_WRAPPER from vpn-monitor.conf)
+install_vpn_monitor_cron "$INSTALL_DIR"           # control script
+install_vpn_monitor_cron "$INSTALL_DIR" summary  # install.sh: summary for log_info
+
+# Remove (grep -v "vpn-monitor"; uses || true when crontab would become empty)
+remove_vpn_monitor_cron
+```
+
+**Logging split:** `cron_control.sh` uses `log_message` (monitor log file). `install.sh` wraps with `log_info` for colored CLI output; pass the optional summary out-param to avoid re-reading config for display text.
+
+**Wrapper default:** Missing `ENABLE_MONITOR_WRAPPER` in config → wrapper cron (ADR-0032). Schedule defaults to `*/1 * * * *` when `CRON_SCHEDULE` is absent or invalid.
+
+See also: ADR-0032.
+
+---
+
+## Keepalive Daemon Control (`lib/control/keepalive_control.sh`)
+
+**When to Use:** Any script that starts or stops the vpn-keepalive daemon (systemd or script fallback).
+
+**Single source of truth:** `lib/control/keepalive_control.sh` (sourced via `lib/control.sh` or directly with `config/config_loading.sh`). Do not reimplement systemd/script dispatch in `install.sh`, `uninstall.sh`, or `vpn-monitor-control.sh`.
+
+| Caller | Functions used |
+|--------|----------------|
+| `install.sh` | `keepalive_systemd_unit_installed`, `is_keepalive_enabled`, `start_keepalive` (strict enable; optional output var for restart errors) |
+| `uninstall.sh` | `stop_keepalive` (via `stop_keepalive_daemon` wrapper; PID fallback stays in uninstall) |
+| `vpn-monitor-control.sh` | `is_keepalive_enabled`, `start_keepalive`, `stop_keepalive` (via thin wrappers) |
+
+**Pattern:**
+```bash
+# Stop (systemd if active, else script stop)
+stop_keepalive "$INSTALL_DIR"
+
+# Start (best effort; no config check)
+start_keepalive "$INSTALL_DIR"
+
+# Start with strict enable + capture restart output (install)
+start_keepalive "$INSTALL_DIR" start_output 1
+
+# Config gate
+is_keepalive_enabled "${INSTALL_DIR}/vpn-monitor.conf"
+```
+
+**Logging split:** Core functions do not log. `vpn-monitor-control.sh` uses `log_message`; `install.sh` keeps verbose install-time diagnostics (journal tail) in `enable_and_start_keepalive_service`. Uninstall keeps systemd unit removal in `remove_keepalive_service` separate from `stop_keepalive`.
+
+---
+
+## SSH Connection Management Patterns
+
+**Single source of truth:** `manage/lib/ssh_control.sh` (sourced by `deploy-to-udm.sh`, `control-remote-udm.sh`, `deploy-to-udms.sh`). Do not reimplement ControlMaster setup in manage scripts.
+
+| Caller | Functions used |
+|--------|----------------|
+| `deploy-to-udm.sh` | `setup_ssh_control_master`, `execute_ssh_control`, `execute_scp_control`, `collect_ssh_credentials_if_needed`; overrides `manage_log_*` for file logging |
+| `control-remote-udm.sh` | `setup_ssh_control_master`, `execute_ssh_control`, `collect_ssh_credentials_if_needed`, `read_manage_host_config`, `reset_ssh_between_hosts` |
+| `deploy-to-udms.sh` | `read_manage_host_config`, `manage_init_terminal_colors`; overrides `manage_log_*` for file logging |
+
+### Pattern: SSH ControlMaster with `ControlPersist` + `true`
+
+**When to Use:** Scripts that make multiple SSH/SCP calls to the same host (e.g., deployment scripts)
+
+**Pattern:**
+```bash
+# 1. Create secure socket directory
+sock_dir=$(mktemp -d /tmp/ssh-manage-XXXXXX)
+chmod 700 "$sock_dir"
+CONTROL_SOCKET="${sock_dir}/ctrl.sock"
+
+# 2. Establish master with a trivial command (NOT ssh -fN!)
+local auth_rc=0
+SSHPASS="$password" sshpass -e ssh \
+    -o ControlMaster=yes -o ControlPath="$CONTROL_SOCKET" -o ControlPersist=60 \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -p "$port" "${user}@${host}" true || auth_rc=$?
+
+# 3. All subsequent calls multiplex (no password needed)
+ssh -o ControlPath="$CONTROL_SOCKET" -p "$port" "${user}@${host}" "command"
+scp -o ControlPath="$CONTROL_SOCKET" -P "$port" file "${user}@${host}:/path"
+
+# 4. EXIT trap cleanup (with set +e to prevent mid-cleanup abort)
+cleanup_control_master() {
+    set +e
+    if [[ -n "${CONTROL_SOCKET:-}" ]] && [[ -e "$CONTROL_SOCKET" ]]; then
+        ssh -o ControlPath="$CONTROL_SOCKET" -O exit "${user}@${host}" 2>/dev/null
+    fi
+    local dir
+    dir="$(dirname "${CONTROL_SOCKET:-}" 2>/dev/null)"
+    rm -f "${CONTROL_SOCKET:-}" 2>/dev/null
+    [[ -n "$dir" ]] && [[ "$dir" == /tmp/ssh-manage-* ]] && rmdir "$dir" 2>/dev/null
+    set -e
+}
+trap cleanup_control_master EXIT
+```
+
+**Key Points:**
+- **Never use `sshpass` + `ssh -f`** — sshpass creates a pty and waits for EOF; ssh -f keeps the pty open forever, causing a hang
+- **`ssh ... true` + `ControlPersist=60`** is the correct pattern: ssh runs `true` synchronously, exits cleanly, ControlPersist keeps the socket alive via OpenSSH-managed background process
+- **`ControlPersist` timer** counts idle seconds (no active multiplexed connections); while ssh/scp is running, the timer is paused. 60 seconds is sufficient for gaps between deployment steps
+- **`|| auth_rc=$?`** captures auth failures without triggering `set -e`
+- **`set +e` in EXIT trap** prevents cleanup from aborting if any cleanup command fails
+- **`mktemp -d` + `chmod 700`** prevents symlink attacks (vs predictable `/tmp/ssh-$host-$$.sock`)
+- **Pattern-guard `rmdir`** with `[[ "$dir" == /tmp/ssh-manage-* ]]` to prevent accidental deletion of wrong directory
+- **Clean up temp dir on setup failure** — if master setup fails and you set `CONTROL_SOCKET=""`, the EXIT trap won't clean up; do it explicitly before clearing the variable
+
+**Batch multi-host SSH:** When iterating over several targets (e.g. `control-remote-udm.sh`, `deploy-to-udms.sh`), reset per-host connection state on each iteration:
+
+- Call `cleanup_control_master` (or equivalent) before the next host — do not rely on `trap - EXIT` alone
+- Reset `BIND_IP` from the config line or CLI default; do not let one host's `BindAddress` leak to the next
+- Clear `SSH_PASSWORD` if re-prompting per host
+
+Reference: `manage/control-remote-udm.sh` — `reset_ssh_between_hosts()`, batch loop in `main()`
+
+**Auth method cascade:**
+```bash
+# Try sshpass (best), then expect (middle), then manual /dev/tty (fallback)
+if command -v sshpass >/dev/null 2>&1; then
+    SSHPASS="$password" sshpass -e ssh $master_opts "${user}@${host}" true || auth_rc=$?
+elif command -v expect >/dev/null 2>&1; then
+    expect <<-EXPECT_EOF || auth_rc=$?
+        spawn ssh $master_opts "${user}@${host}" true
+        expect "assword:"
+        send -- "$password\r"
+        expect eof
+    EXPECT_EOF
+else
+    # Manual: let ssh prompt on /dev/tty (user types password once)
+    ssh $master_opts "${user}@${host}" true </dev/tty 2>/dev/tty || auth_rc=$?
+fi
+```
+
+**Password collection strategy:** Only collect password in `validate_params` when `sshpass` or `expect` is available (can feed it programmatically). When neither is available, let ssh prompt directly on `/dev/tty` during ControlMaster setup. For non-interactive use without `sshpass`: fail early with a clear error.
+
+**Reference implementation:** `manage/lib/ssh_control.sh` — `setup_ssh_control_master()`, `cleanup_ssh_control_master()`, `build_ssh_opts()`
+
+### Pattern: Build SSH Options Helper
+
+**When to Use:** When multiple functions need the same SSH options (ControlPath, timeouts, bind address)
+
+**Pattern:**
+```bash
+build_ssh_opts() {
+    local opts="-o ControlPath=$CONTROL_SOCKET"
+    opts="$opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    opts="$opts -o ConnectTimeout=$SSH_TIMEOUT"
+    [[ -n "${BIND_IP:-}" ]] && opts="$opts -o BindAddress=$BIND_IP"
+    echo "$opts"
+}
+
+execute_ssh() {
+    local cmd="$1"
+    # shellcheck disable=SC2086  # Intentional word splitting for -o flags
+    ssh $(build_ssh_opts) -p "$SSH_PORT" "${SSH_USERNAME}@${TARGET_IP}" "$cmd"
+}
+
+execute_scp() {
+    local src="$1" dest="$2"
+    # shellcheck disable=SC2086
+    scp $(build_ssh_opts) -P "$SSH_PORT" "$src" "${SSH_USERNAME}@${TARGET_IP}:${dest}"
+}
+```
+
+**Key Points:**
+- Centralizes SSH options in one place (DRY)
+- `SC2086` disable is intentional — options string must be word-split for multiple `-o` flags
+- `execute_ssh`/`execute_scp` become trivial wrappers (simplified from ~60 lines each with 3-way auth branching)
+
+---
+
 ## Summary
 
 This document consolidates code patterns used throughout the UDM VPN Monitor codebase. These patterns should be followed consistently when writing or modifying code:
@@ -4557,11 +4935,14 @@ This document consolidates code patterns used throughout the UDM VPN Monitor cod
 22. **UDM Constraints**: Target UDM OS 4.3+, use `/data` for persistent storage, check command availability, provide fallbacks
 23. **Interactive Input**: Redirect prompts to stderr (`>&2`) before `read` to prevent interference with stdin redirection in tests
 24. **Script-Specific**: Parse command-line arguments with while/case pattern, use process substitution for reading function output, define fallback functions in standalone scripts
+25. **SSH Connection Management**: Use ControlMaster + ControlPersist + `true` for connection reuse; never combine `sshpass` + `ssh -f`; secure sockets with `mktemp -d`; cascade auth methods (sshpass → expect → manual /dev/tty)
+26. **Cron Job Management**: Use `lib/control/cron_control.sh` for all vpn-monitor crontab changes; do not duplicate parse/install/remove logic in install or manage scripts
+27. **Keepalive Daemon Control**: Use `lib/control/keepalive_control.sh` for start/stop dispatch; keep install diagnostics and uninstall PID fallback in caller wrappers
 
 For more detailed information about specific patterns, see:
 - `CODE_REVIEW_LESSONS_LEARNED.md` - Historical lessons learned from code reviews (includes bug context and how patterns were discovered)
 - `DEVELOPER.md` - Developer guidelines and coding standards
 - `ARCHITECTURE.md` - Architecture documentation and design decisions
-- `BATS_GUIDE.md` - Testing framework guide and patterns
+- `docs/testing/BATS_GUIDE.md` - Testing framework guide and patterns
 
 **Note:** This document (`CODE_PATTERNS.md`) consolidates actionable patterns from multiple sources, including `CODE_REVIEW_LESSONS_LEARNED.md`. For the historical context of how patterns were discovered (including specific bugs, their impact, and fixes), see `CODE_REVIEW_LESSONS_LEARNED.md`.

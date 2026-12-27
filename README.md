@@ -65,25 +65,32 @@ For detailed recovery tier flow diagrams and technical implementation, see the [
 
 ## Installation
 
-The install package (recommended) includes all required files with proper directory structure. It can be created using `./scripts/prepare_install_package.sh` (creates zip) or `./scripts/prepare_install_package.sh --tar` (creates tar.gz).
+The install package (recommended) includes all required files with proper directory structure.
+
+**Download (preferred):**
+- **Release**: From the GitHub Release for a `v*` tag — includes `udm-vpn-monitor.zip` and `udm-vpn-monitor.tar.gz` (prefer **tar.gz** on UDM; `unzip` is not available on UniFi OS).
+- **CI artifact**: From a green Actions run of **Build Install Package** (`udm-vpn-monitor-packages` artifact).
+
+**Or build locally:**
+```bash
+./scripts/prepare_install_package.sh      # Creates zip file
+./scripts/prepare_install_package.sh --tar # Creates tar.gz file
+```
 
 1. **Transfer files to your UDM**:
    ```bash
-   # First, create the package:
-   ./scripts/prepare_install_package.sh      # Creates zip file
-   # Or create tar.gz:
-   ./scripts/prepare_install_package.sh --tar # Creates tar.gz file
-   # Then transfer and extract:
-   scp udm-vpn-monitor.zip root@<UDM_IP>:/tmp/
-
+   # Prefer tar.gz on UDM (no unzip on device):
+   scp udm-vpn-monitor.tar.gz root@<UDM_IP>:/tmp/
+   # Or zip if unpacking on a machine that has unzip:
+   # scp udm-vpn-monitor.zip root@<UDM_IP>:/tmp/
    ```
 
 2. **SSH into your UDM**:
    ```bash
    ssh root@<UDM_IP>
-   cd /tmp && unzip udm-vpn-monitor.zip
-   # Or for tar.gz:
-   # cd /tmp && tar -xzf udm-vpn-monitor.tar.gz
+   cd /tmp && tar -xzf udm-vpn-monitor.tar.gz
+   # Or for zip (requires unzip on the host):
+   # cd /tmp && unzip udm-vpn-monitor.zip
    ```
 
 3. **Run the installer**:
@@ -188,19 +195,13 @@ The install package (recommended) includes all required files with proper direct
    The installer will attempt to auto-detect this from the br0 interface if not configured.
    
    **Important**: Use the external/public IP address that the VPN tunnel is established with, not the internal/private IP address. The script checks IPsec Security Associations (SAs) which are identified by external IP addresses. If `INTERNAL` IPs are not set, ping checks will use `EXTERNAL` IPs instead.
-   
-   **Migrating from old format**: If you have an existing configuration using `EXTERNAL_PEER_IPS`/`INTERNAL_PEER_IPS`, use the migration script:
-   ```bash
-   /data/vpn-monitor/scripts/migrate-config-to-locations.sh
-   ```
-   The migration script runs in **interactive mode by default** (prompts for location names). Use `--auto` for automatic generation (`LOCATION_1`, `LOCATION_2`, etc.) or `--csv FILE` for bulk import from CSV. See [MIGRATION.md](docs/MIGRATION.md) for detailed migration instructions.
 
 5. **Monitor logs**:
    ```bash
    tail -f /data/vpn-monitor/logs/vpn-monitor.log
    ```
 
-   **Deploying to multiple UDMs:** Use `./scripts/deploy-to-udms.sh` to deploy to several UDMs from a config file. Copy `scripts/deploy-udms.conf.example` to `deploy-udms.conf`, add your UDMs (one per line: `host [bind_ip]`), then run the script. It will prompt for credentials per UDM, deploy, and run `tail -f` until you press Ctrl+C. See [DEPLOYMENT_ANALYSIS.md](docs/research/DEPLOYMENT_ANALYSIS.md) for details.
+   **Deploying to multiple UDMs:** Use `./manage/deploy-to-udms.sh` to deploy to several UDMs from a config file. Copy `manage/deploy-udms.conf.example` to `deploy-udms.conf`, add your UDMs (one per line: `host [bind_ip]`), then run the script. It will prompt for credentials per UDM, deploy, and run `tail -f` until you press Ctrl+C. See [DEPLOYMENT_ANALYSIS.md](docs/research/DEPLOYMENT_ANALYSIS.md) for details.
 
 ## Configuration
 
@@ -217,6 +218,8 @@ Edit `/data/vpn-monitor/vpn-monitor.conf` to customize behavior:
 | `MAX_RESTARTS_PER_WINDOW` | Maximum Tier 3 restarts per window (rate limiting) | 20 |
 | `RATE_LIMIT_WINDOW_MINUTES` | Time window for rate limit (sliding window) | 60 |
 | `MIN_RESTART_INTERVAL_SECONDS` | Minimum time between Tier 3 restarts | 40 |
+| `MAX_TIER2_RECOVERIES_PER_WINDOW` | Maximum Tier 2 recoveries per window (surgical cleanup rate limiting) | 30 |
+| `MIN_TIER2_INTERVAL_SECONDS` | Minimum time between Tier 2 recoveries | 20 |
 | `CRON_SCHEDULE` | Cron schedule for check frequency (cron format) | "*/1 * * * *" |
 | `ENABLE_MONITOR_WRAPPER` | Use wrapper for sub-minute execution (0 or 1). When 1, cron runs vpn-monitor-wrapper.sh which checks every MONITOR_INTERVAL seconds. | 1 |
 | `MONITOR_INTERVAL` | Seconds between checks when ENABLE_MONITOR_WRAPPER=1 (range: 10-60) | 20 |
@@ -230,6 +233,7 @@ Edit `/data/vpn-monitor/vpn-monitor.conf` to customize behavior:
 | `KEEPALIVE_PING_COUNT` | Number of ping packets per keepalive ping (1-5) | 1 |
 | `DEBUG` | Enable verbose logging (0 or 1) | 0 |
 | `ENABLE_XFRM_RECOVERY` | Enable xfrm-based per-connection recovery (0 or 1, enabled by default for UDM OS 4.3+) | 1 |
+| `ENABLE_TIER2_IPSEC_RELOAD` | Enable ipsec reload at Tier 2 (0 or 1). When 0, ipsec reload is not used; xfrm is still attempted if enabled, but there is no fallback to ipsec reload. | 0 |
 | `ENABLE_NETWORK_PARTITION_CHECK` | Enable network partition detection (0 or 1). When enabled, checks default route, DNS resolution, and interface state before VPN checks. If network is partitioned, VPN checks are skipped. | 1 |
 | `NETWORK_PARTITION_DNS_SERVER` | DNS server to query for network partition detection | "8.8.8.8" |
 | `NETWORK_PARTITION_DNS_HOSTNAME` | Hostname to resolve for network partition detection | "google.com" |
@@ -255,9 +259,42 @@ Edit `/data/vpn-monitor/vpn-monitor.conf` to customize behavior:
 
 **Sub-Minute Execution (Monitor Wrapper):**
 
-Enabled by default for faster failure detection. The installer configures cron to run vpn-monitor-wrapper.sh, which runs checks every `MONITOR_INTERVAL` seconds (default: 20). You get checks at :00, :20, and :40 within each minute instead of once per minute.
+Enabled by default for faster failure detection. The installer configures cron to run vpn-monitor-wrapper.sh, which runs checks every `MONITOR_INTERVAL` seconds (default: 20, roughly three per minute). Timing is offset from when the wrapper starts, not fixed clock marks.
 
 To disable, set `ENABLE_MONITOR_WRAPPER=0` in vpn-monitor.conf and re-run `./install.sh`. With 20-second intervals and default thresholds (TIER2_THRESHOLD=2), Tier 2 triggers after ~40 seconds instead of ~1-2 minutes.
+
+### Operating Mode Control
+
+Control whether the monitor runs, is paused during maintenance, or logs without taking recovery action. State is persisted in `state/operating_mode` and honored by `vpn-monitor.sh` and the wrapper on every run.
+
+**Operating modes:**
+
+| Mode | Behavior |
+|------|----------|
+| `running` | Normal operation (default) |
+| `stopped` | Cron removed; wrapper and keepalive stopped; no execution |
+| `paused` | No execution until `--until` time; auto-resumes when expired |
+| `observe-only` | Detection and logging continue; all recovery actions suppressed |
+
+**Local control (on the UDM):**
+
+```bash
+/data/vpn-monitor/vpn-monitor-control.sh status
+/data/vpn-monitor/vpn-monitor-control.sh stop
+/data/vpn-monitor/vpn-monitor-control.sh pause --until +2h --reason "IPsec maintenance"
+/data/vpn-monitor/vpn-monitor-control.sh observe-only
+/data/vpn-monitor/vpn-monitor-control.sh start
+```
+
+**Remote control (from a server or another UDM):**
+
+```bash
+./manage/control-remote-udm.sh --host 192.168.1.100 status
+./manage/control-remote-udm.sh --host 192.168.1.100 pause --until +30m
+./manage/control-remote-udm.sh --config control-udms.conf stop
+```
+
+Copy `manage/control-udms.conf.example` to `control-udms.conf` for batch operations (same host-list format as `deploy-udms.conf`).
 
 ### Keepalive Daemon
 
@@ -518,7 +555,7 @@ The UDM VPN Monitor provides a unified anonymization system that anonymizes all 
 ./scripts/export-udm-routes-firewall.sh -o /tmp/exports
 
 # Anonymize all files using directory mode (auto-detects files)
-./scripts/anonymize-all.sh \
+./scripts/anonymize/anonymize-all.sh \
   -d /tmp/exports \
   -l /data/vpn-monitor/vpn-monitor.log \
   -o /tmp/anonymized \
@@ -529,7 +566,7 @@ Or specify files explicitly:
 
 ```bash
 # Anonymize all files with unified mapping (explicit files)
-./scripts/anonymize-all.sh \
+./scripts/anonymize/anonymize-all.sh \
   -f firewall-rules.txt \
   -r4 routes-ipv4.txt \
   -r6 routes-ipv6.txt \
@@ -553,13 +590,13 @@ The `anonymize-logs.sh` script anonymizes IP addresses, location names, MAC addr
 
 ```bash
 # Anonymize log file with unified mapping
-/data/vpn-monitor/scripts/anonymize-logs.sh \
+/data/vpn-monitor/scripts/anonymize/anonymize-logs.sh \
   -i /data/vpn-monitor/logs/vpn-monitor.log \
   -o anonymized.log \
   -m mapping.txt
 
 # Anonymize standalone (without mapping file)
-/data/vpn-monitor/scripts/anonymize-logs.sh -i vpn-monitor.log -o anonymized.log
+/data/vpn-monitor/scripts/anonymize/anonymize-logs.sh -i vpn-monitor.log -o anonymized.log
 ```
 
 **Features:**
@@ -568,6 +605,7 @@ The `anonymize-logs.sh` script anonymizes IP addresses, location names, MAC addr
 - **MAC Address Anonymization**: Replaces MAC addresses with anonymized MACs
 - **Hostname Anonymization**: Replaces hostnames/FQDNs with anonymized hostnames
 - **Consistency**: Same identifiers always map to the same anonymized values (when using unified mapping)
+- **Output Filename Anonymization**: When input is `vpn-monitor-<location>.log` or `vpn-monitor-<ip>.log`, the output filename uses the anonymized value so filenames do not leak real locations or UDM IPs
 - **Preserves Log Structure**: Maintains log formatting, timestamps, and structure for readability
 
 ### Anonymize Firewall Rules
@@ -576,14 +614,14 @@ The `anonymize-firewall.sh` script anonymizes IP addresses, interface names, and
 
 ```bash
 # Anonymize firewall rules with unified mapping
-/data/vpn-monitor/scripts/anonymize-firewall.sh \
+/data/vpn-monitor/scripts/anonymize/anonymize-firewall.sh \
   -i firewall-rules.txt \
   -o anonymized-rules.txt \
   -m mapping.txt
 
 # Anonymize standalone
 iptables-save > /tmp/rules.txt
-/data/vpn-monitor/scripts/anonymize-firewall.sh -i /tmp/rules.txt -o anonymized-rules.txt
+/data/vpn-monitor/scripts/anonymize/anonymize-firewall.sh -i /tmp/rules.txt -o anonymized-rules.txt
 ```
 
 **Features:**
@@ -794,6 +832,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed architecture diagrams, 
 
 - **[README.md](README.md)** - This file: User-facing documentation, installation, and usage
 - **[QUICK_START.md](QUICK_START.md)** - 5-minute setup guide for new users
+- **[MANAGEMENT_SERVER.md](docs/MANAGEMENT_SERVER.md)** - Fleet management server (`manage/`): deploy, status, remote control, config pull/push, logs, uninstall
 - **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** - Common issues and solutions
 - **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** - System architecture, design decisions, and component interactions
 - **[CHANGELOG.md](CHANGELOG.md)** - Version history and release notes

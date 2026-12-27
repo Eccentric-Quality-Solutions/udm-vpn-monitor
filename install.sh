@@ -5,7 +5,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 set -euo pipefail
@@ -54,13 +54,25 @@ source "${INSTALL_SCRIPT_DIR}/lib/detection.sh"
 # shellcheck source=lib/config_schema.sh
 source "${INSTALL_SCRIPT_DIR}/lib/config_schema.sh"
 
+# Safe single-variable config reads (quote/comment-aware, same rules as the monitor loader)
+# shellcheck source=lib/config/config_loading.sh
+source "${INSTALL_SCRIPT_DIR}/lib/config/config_loading.sh"
+
+# Cron install/remove (shared with vpn-monitor-control.sh)
+# shellcheck source=lib/logging.sh
+source "${INSTALL_SCRIPT_DIR}/lib/logging.sh"
+# shellcheck source=lib/control/cron_control.sh
+source "${INSTALL_SCRIPT_DIR}/lib/control/cron_control.sh"
+# shellcheck source=lib/control/keepalive_control.sh
+source "${INSTALL_SCRIPT_DIR}/lib/control/keepalive_control.sh"
+
+# shellcheck source=lib/config/location_parsing.sh
+source "${INSTALL_SCRIPT_DIR}/lib/config/location_parsing.sh"
+
 # Check if we're on a UDM
 #
 # Verifies that the system is a UniFi Dream Machine by checking for /data directory.
 # Skips check if DEV_MODE is enabled (for testing on non-UDM systems).
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: UDM detected or dev mode enabled
@@ -79,14 +91,37 @@ check_udm() {
 	log_info "Detected UDM system"
 }
 
+# Initialize operating mode state file if missing
+#
+# Creates state directory and default operating_mode (observe-only).
+#
+# Returns:
+#   0: Always (best effort)
+init_operating_mode_state() {
+	mkdir -p "${INSTALL_DIR}/state" "${INSTALL_DIR}/logs"
+	export STATE_DIR="${INSTALL_DIR}/state"
+	export LOG_FILE="${INSTALL_DIR}/logs/vpn-monitor.log"
+	# shellcheck source=lib/logging.sh
+	if [[ -f "${INSTALL_SCRIPT_DIR}/lib/logging.sh" ]]; then
+		# shellcheck source=lib/logging.sh
+		source "${INSTALL_SCRIPT_DIR}/lib/logging.sh" 2>/dev/null || true
+	fi
+	# shellcheck source=lib/control/operating_mode.sh
+	if [[ -f "${INSTALL_SCRIPT_DIR}/lib/control/operating_mode.sh" ]]; then
+		# shellcheck source=lib/control/operating_mode.sh
+		source "${INSTALL_SCRIPT_DIR}/lib/control/operating_mode.sh" 2>/dev/null || true
+		if command -v ensure_operating_mode_initialized >/dev/null 2>&1; then
+			ensure_operating_mode_initialized || true
+		fi
+	fi
+	return 0
+}
+
 # Create installation directory
 #
 # Creates the installation directory (INSTALL_DIR) if it doesn't exist.
 # In production mode: /data/vpn-monitor
 # In dev mode: ./vpn-monitor (current working directory)
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds (exits script on failure)
@@ -104,7 +139,7 @@ create_install_dir() {
 # Used during interactive installation mode to gather configuration values.
 #
 # Arguments:
-#   $1: Config parameter name (e.g., "EXTERNAL_PEER_IPS") - used for reference, not displayed
+#   $1: Config parameter name (e.g., "LOCATION_NYC_EXTERNAL") - used for reference, not displayed
 #   $2: Default value (shown in brackets, used if user presses Enter)
 #   $3: Description/prompt text (displayed to user)
 #
@@ -115,8 +150,8 @@ create_install_dir() {
 #   Prints the user's value (or default if empty) to stdout
 #
 # Examples:
-#   value=$(prompt_config_value "EXTERNAL_PEER_IPS" "" "External peer IP address(es)")
-#   # Prompts: "Peer IP address(es): "
+#   value=$(prompt_config_value "LOCATION_NYC_EXTERNAL" "" "External peer IP address")
+#   # Prompts: "External peer IP address: "
 #   value=$(prompt_config_value "TIER1_THRESHOLD" "1" "Tier 1 threshold")
 #   # Prompts: "Tier 1 threshold [1]: "
 #
@@ -313,9 +348,6 @@ sanitize_location_name_for_config() {
 # Prompts the user for each configuration value with defaults.
 # Creates the config file with user-provided values.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds (exits script on failure)
 #
@@ -333,7 +365,8 @@ create_interactive_config() {
 	default_tier1=$(get_config_default "TIER1_THRESHOLD" 2>/dev/null || echo "1")
 	default_tier2=$(get_config_default "TIER2_THRESHOLD" 2>/dev/null || echo "2")
 	default_tier3=$(get_config_default "TIER3_THRESHOLD" 2>/dev/null || echo "3")
-	local default_max_restarts=3
+	local default_max_restarts
+	default_max_restarts=$(get_config_default "MAX_RESTARTS_PER_WINDOW" 2>/dev/null || echo "20")
 	local default_log_file="${INSTALL_DIR}/logs/vpn-monitor.log"
 	local default_state_dir="${INSTALL_DIR}/state"
 	local default_cron_schedule="*/1 * * * *"
@@ -531,29 +564,13 @@ EOF
 #   Prints version string to stdout (e.g., "0.0.1")
 get_script_version() {
 	local script_file="$1"
-	if [[ ! -f "$script_file" ]]; then
-		return 1
-	fi
-
-	# Try to extract SCRIPT_VERSION="..." or SCRIPT_VERSION='...'
-	local version
-	version=$(grep -E '^SCRIPT_VERSION=["'\'']' "$script_file" 2>/dev/null | head -1 | sed -E "s/^SCRIPT_VERSION=[\"']([^\"']+)[\"'].*/\1/" | tr -d ' ')
-
-	if [[ -n "$version" ]]; then
-		echo "$version"
-		return 0
-	fi
-
-	return 1
+	extract_script_version "$script_file"
 }
 
 # Get current version being installed
 #
 # Extracts the version from the source vpn-monitor.sh script.
 # Falls back to install script version comment if not found.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Version found and printed to stdout
@@ -571,7 +588,7 @@ get_current_version() {
 
 	# Fallback to install script version comment
 	if [[ -z "$version" ]]; then
-		version=$(grep -E '^# Version:' "${INSTALL_SCRIPT_DIR}/install.sh" 2>/dev/null | head -1 | sed -E 's/^# Version:[[:space:]]*//' | tr -d ' ')
+		version=$(extract_file_version_comment "${INSTALL_SCRIPT_DIR}/install.sh" || true)
 	fi
 
 	if [[ -n "$version" ]]; then
@@ -586,9 +603,6 @@ get_current_version() {
 #
 # Detects if an existing installation exists and displays version upgrade information
 # including old version, new version, and changelog summary.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds (warnings logged but don't fail)
@@ -638,9 +652,6 @@ display_upgrade_info() {
 #
 # Runs compare-config.sh to show differences between template and existing config.
 # Only runs when config file is preserved (not overwritten) and not in silent mode.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Comparison completed (or skipped)
@@ -696,9 +707,6 @@ compare_template_with_existing_config() {
 # want to append them to the end of the config file with template default values.
 # Paths containing /data/vpn-monitor are substituted with the actual INSTALL_DIR.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Completed (appended or user declined)
 #
@@ -740,7 +748,7 @@ offer_append_missing_config_values() {
 	echo ""
 	read -rp "Append these values to the end of your config file? (yes/no) [no]: " REPLY
 	echo ""
-	if [[ ! "$REPLY" =~ ^[Yy][Ee][Ss]$ ]]; then
+	if ! is_affirmative_reply "$REPLY"; then
 		log_info "Skipping append (user declined)"
 		return 0
 	fi
@@ -765,9 +773,6 @@ offer_append_missing_config_values() {
 # When --silent --append-missing-config is used, appends variables from the template
 # that are missing from the existing config, without prompting.
 # Paths containing /data/vpn-monitor are substituted with the actual INSTALL_DIR.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Completed (appended or nothing to append)
@@ -815,9 +820,6 @@ auto_append_missing_config_values() {
 # Copies the main VPN monitor script, library files, and configuration file to the installation directory.
 # Handles existing config files based on SILENT and OVERWRITE_CONF flags.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds (exits script on failure)
 #
@@ -827,9 +829,8 @@ auto_append_missing_config_values() {
 #   - Copies vpn-keepalive.sh to installation directory (if available)
 #   - Copies analyze-logs.sh to installation directory (if available)
 #   - Copies check-utilities.sh to installation directory (if available)
-#   - Copies scripts/ utilities to installation directory (if available): anonymize-logs.sh,
-#     deploy-to-udm.sh, deploy-to-udms.sh, migrate-config-to-locations.sh
-#   - Copies scripts/deploy-udms.conf.example (if available)
+#   - Copies scripts/anonymize/ and top-level manage/ (fleet controller tools) when present
+#   - Removes legacy $INSTALL_DIR/scripts/manage if upgrading from the old layout
 #   - Sets executable permissions on scripts
 #   - Installs config file (may prompt user in interactive mode)
 install_scripts() {
@@ -871,6 +872,13 @@ install_scripts() {
 		log_info "Installed vpn-monitor-wrapper.sh (sub-minute execution)"
 	fi
 
+	# Copy control script (operating mode management)
+	if [[ -f "${INSTALL_SCRIPT_DIR}/vpn-monitor-control.sh" ]]; then
+		cp "${INSTALL_SCRIPT_DIR}/vpn-monitor-control.sh" "${INSTALL_DIR}/vpn-monitor-control.sh"
+		chmod 755 "${INSTALL_DIR}/vpn-monitor-control.sh"
+		log_info "Installed vpn-monitor-control.sh (operating mode control)"
+	fi
+
 	# Copy log analysis script (optional utility)
 	if [[ -f "${INSTALL_SCRIPT_DIR}/analyze-logs.sh" ]]; then
 		cp "${INSTALL_SCRIPT_DIR}/analyze-logs.sh" "${INSTALL_DIR}/analyze-logs.sh"
@@ -899,37 +907,22 @@ install_scripts() {
 		log_info "Installed compare-config.sh (template vs existing config comparison)"
 	fi
 
-	# Copy scripts directory utilities (optional)
-	if [[ -f "${INSTALL_SCRIPT_DIR}/scripts/anonymize-logs.sh" ]] ||
-		[[ -f "${INSTALL_SCRIPT_DIR}/scripts/deploy-to-udm.sh" ]] ||
-		[[ -f "${INSTALL_SCRIPT_DIR}/scripts/deploy-to-udms.sh" ]] ||
-		[[ -f "${INSTALL_SCRIPT_DIR}/scripts/migrate-config-to-locations.sh" ]] ||
-		[[ -f "${INSTALL_SCRIPT_DIR}/scripts/deploy-udms.conf.example" ]]; then
-		mkdir -p "${INSTALL_DIR}/scripts"
+	# Copy optional controller / utility trees (manage/ is top-level; anonymize stays under scripts/)
+	if [[ -d "${INSTALL_SCRIPT_DIR}/scripts/anonymize" ]]; then
+		mkdir -p "${INSTALL_DIR}/scripts/anonymize"
+		cp -r "${INSTALL_SCRIPT_DIR}/scripts/anonymize"/* "${INSTALL_DIR}/scripts/anonymize/"
+		log_info "Installed scripts/anonymize/ (anonymization utilities)"
 	fi
-	if [[ -f "${INSTALL_SCRIPT_DIR}/scripts/anonymize-logs.sh" ]]; then
-		cp "${INSTALL_SCRIPT_DIR}/scripts/anonymize-logs.sh" "${INSTALL_DIR}/scripts/anonymize-logs.sh"
-		chmod 755 "${INSTALL_DIR}/scripts/anonymize-logs.sh"
-		log_info "Installed scripts/anonymize-logs.sh (log anonymization utility)"
+	if [[ -d "${INSTALL_SCRIPT_DIR}/manage" ]]; then
+		mkdir -p "${INSTALL_DIR}/manage"
+		cp -r "${INSTALL_SCRIPT_DIR}/manage"/* "${INSTALL_DIR}/manage/"
+		find "${INSTALL_DIR}/manage" -type f -name '*.sh' -exec chmod 755 {} \;
+		log_info "Installed manage/ (fleet controller tools and helpers)"
 	fi
-	if [[ -f "${INSTALL_SCRIPT_DIR}/scripts/deploy-to-udm.sh" ]]; then
-		cp "${INSTALL_SCRIPT_DIR}/scripts/deploy-to-udm.sh" "${INSTALL_DIR}/scripts/deploy-to-udm.sh"
-		chmod 755 "${INSTALL_DIR}/scripts/deploy-to-udm.sh"
-		log_info "Installed scripts/deploy-to-udm.sh (deploy to single UDM)"
-	fi
-	if [[ -f "${INSTALL_SCRIPT_DIR}/scripts/deploy-to-udms.sh" ]]; then
-		cp "${INSTALL_SCRIPT_DIR}/scripts/deploy-to-udms.sh" "${INSTALL_DIR}/scripts/deploy-to-udms.sh"
-		chmod 755 "${INSTALL_DIR}/scripts/deploy-to-udms.sh"
-		log_info "Installed scripts/deploy-to-udms.sh (deploy to multiple UDMs)"
-	fi
-	if [[ -f "${INSTALL_SCRIPT_DIR}/scripts/migrate-config-to-locations.sh" ]]; then
-		cp "${INSTALL_SCRIPT_DIR}/scripts/migrate-config-to-locations.sh" "${INSTALL_DIR}/scripts/migrate-config-to-locations.sh"
-		chmod 755 "${INSTALL_DIR}/scripts/migrate-config-to-locations.sh"
-		log_info "Installed scripts/migrate-config-to-locations.sh (config migration utility)"
-	fi
-	if [[ -f "${INSTALL_SCRIPT_DIR}/scripts/deploy-udms.conf.example" ]]; then
-		cp "${INSTALL_SCRIPT_DIR}/scripts/deploy-udms.conf.example" "${INSTALL_DIR}/scripts/deploy-udms.conf.example"
-		log_info "Installed scripts/deploy-udms.conf.example (template for deploy-udms.conf used by scripts/deploy-to-udms.sh)"
+	# Drop legacy controller path if upgrading from scripts/manage/ layout
+	if [[ -d "${INSTALL_DIR}/scripts/manage" ]]; then
+		rm -rf "${INSTALL_DIR}/scripts/manage"
+		log_info "Removed legacy ${INSTALL_DIR}/scripts/manage (now manage/)"
 	fi
 
 	# Handle config file installation
@@ -959,7 +952,7 @@ install_scripts() {
 			log_warn "Config file already exists: ${INSTALL_DIR}/${CONFIG_NAME}"
 			read -rp "Overwrite existing config file? (yes/no) [no]: " REPLY
 			echo ""
-			if [[ $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
+			if is_affirmative_reply "$REPLY"; then
 				install_config_file "Overwriting existing config file"
 			else
 				log_info "Preserving existing config file: ${INSTALL_DIR}/${CONFIG_NAME}"
@@ -975,104 +968,10 @@ install_scripts() {
 	fi
 }
 
-# Parse and validate cron schedule from config file
-#
-# Extracts CRON_SCHEDULE from config file and validates it has proper format.
-# Handles quoted and unquoted values cleanly.
-#
-# Arguments:
-#   $1: Path to config file
-#
-# Returns:
-#   0: Valid cron schedule found and parsed
-#   1: No valid cron schedule found, config file not found, or config file unreadable (use default)
-#
-# Output:
-#   Prints the validated cron schedule to stdout (if valid)
-parse_cron_schedule() {
-	local config_file="$1"
-	local schedule=""
-
-	# Check if config file exists
-	if [[ ! -f "$config_file" ]]; then
-		return 1
-	fi
-
-	# Check file readability before grep operation (prevents hangs on unreadable files)
-	if ! file_exists_and_readable "$config_file"; then
-		return 1
-	fi
-
-	# Read the CRON_SCHEDULE line from config
-	local line
-	line=$(grep "^CRON_SCHEDULE=" "$config_file" 2>/dev/null | head -1)
-
-	if [[ -z "$line" ]]; then
-		return 1
-	fi
-
-	# Extract value after the equals sign
-	schedule="${line#CRON_SCHEDULE=}"
-
-	# Remove surrounding quotes (handles both single and double quotes)
-	# Trim leading/trailing whitespace first
-	schedule=$(trim "$schedule")
-
-	# Remove quotes if present
-	if [[ "$schedule" =~ ^\".*\"$ ]]; then
-		schedule="${schedule#\"}"
-		schedule="${schedule%\"}"
-	elif [[ "$schedule" =~ ^\'.*\'$ ]]; then
-		schedule="${schedule#\'}"
-		schedule="${schedule%\'}"
-	fi
-
-	# Trim whitespace again after quote removal
-	schedule=$(trim "$schedule")
-
-	# Validate: must be non-empty
-	if [[ -z "$schedule" ]]; then
-		return 1
-	fi
-
-	# Validate: must contain at least one digit or asterisk (basic cron field requirement)
-	if [[ ! "$schedule" =~ [0-9*] ]]; then
-		return 1
-	fi
-
-	# Validate: must have exactly 5 space-separated fields
-	# Split into array and count fields
-	local IFS=' '
-	local -a fields
-	read -ra fields <<<"$schedule"
-
-	if [[ ${#fields[@]} -ne 5 ]]; then
-		return 1
-	fi
-
-	# Basic validation: each field should contain valid cron characters
-	# Valid characters: digits, asterisk, comma, dash, slash
-	# Note: Fields are already split by spaces, so individual fields shouldn't contain whitespace
-	local field
-	for field in "${fields[@]}"; do
-		if [[ ! "$field" =~ ^[0-9*,\-/\]+$ ]]; then
-			return 1
-		fi
-	done
-
-	# Valid schedule found
-	echo "$schedule"
-	return 0
-}
-
 # Setup cron job
 #
 # Adds a cron job entry to run the VPN monitor script on a schedule.
-# Reads CRON_SCHEDULE from config file if available, otherwise uses default (*/1 * * * *).
-# Skips if cron entry already exists (to avoid duplicates).
-#
-# Arguments:
-#   None
+# Delegates to lib/control/cron_control.sh (shared with vpn-monitor-control.sh).
 #
 # Returns:
 #   0: Always succeeds (warnings logged but don't fail)
@@ -1080,80 +979,32 @@ parse_cron_schedule() {
 # Side effects:
 #   - Adds cron entry to root crontab
 #   - Displays current cron entries
-#
-# Note:
-#   Cron schedule format: minute hour day month weekday
-#   Example: "*/1 * * * *" = every 1 minute
 setup_cron() {
 	log_info "Setting up cron job..."
 
-	# Load cron schedule from config if it exists, otherwise use default
-	local cron_schedule="*/1 * * * *"
-	if [[ -f "${INSTALL_DIR}/${CONFIG_NAME}" ]]; then
-		local config_schedule
-		if config_schedule=$(parse_cron_schedule "${INSTALL_DIR}/${CONFIG_NAME}"); then
-			cron_schedule="$config_schedule"
-			log_info "Using cron schedule from config: $cron_schedule"
-		else
-			log_info "Using default cron schedule: $cron_schedule"
-		fi
-	else
-		log_info "Using default cron schedule: $cron_schedule"
+	local had_existing=0 cron_install_summary=""
+	has_vpn_monitor_cron_entry && had_existing=1
+
+	if ! install_vpn_monitor_cron "$INSTALL_DIR" cron_install_summary; then
+		log_warn "Failed to install cron job (invalid install directory)"
+		return 0
 	fi
 
-	# Check if wrapper mode is enabled
-	local enable_wrapper=0
-	if [[ -f "${INSTALL_DIR}/${CONFIG_NAME}" ]]; then
-		local val
-		val=$(grep -E "^ENABLE_MONITOR_WRAPPER=" "${INSTALL_DIR}/${CONFIG_NAME}" 2>/dev/null | cut -d'=' -f2 | tr -d '"' || echo "1")
-		[[ "$val" == "1" ]] && enable_wrapper=1
-	fi
-
-	local cron_entry
-	if [[ $enable_wrapper -eq 1 ]]; then
-		# Wrapper runs in background; cron starts it every minute for resurrection
-		cron_entry="${cron_schedule} ${INSTALL_DIR}/vpn-monitor-wrapper.sh >> ${INSTALL_DIR}/logs/cron.log 2>&1 &"
-		log_info "Using monitor wrapper (sub-minute execution via MONITOR_INTERVAL)"
-	else
-		cron_entry="${cron_schedule} ${INSTALL_DIR}/${SCRIPT_NAME} >> ${INSTALL_DIR}/logs/cron.log 2>&1"
-	fi
-
-	# Note: cron.log will be created automatically on first cron run in the logs directory.
-	# Log rotation is configured via logrotate (see install_logrotate_config function).
-
-	# Remove existing vpn-monitor cron entry (direct or wrapper) so we can add/update
-	local crontab_content
-	crontab_content=$(crontab -l 2>/dev/null || echo "")
-	if echo "$crontab_content" | grep -q "vpn-monitor"; then
-		local filtered_content
-		filtered_content=$(echo "$crontab_content" | grep -v "vpn-monitor")
-		if [[ -n "$filtered_content" ]]; then
-			echo "$filtered_content" | crontab -
-		else
-			crontab -r 2>/dev/null || true
-		fi
+	if [[ $had_existing -eq 1 ]]; then
 		log_info "Removed existing vpn-monitor cron entry"
 	fi
 
-	# Add cron entry
-	(
-		crontab -l 2>/dev/null || true
-		echo "$cron_entry"
-	) | crontab -
-	log_info "Cron job installed: $([ $enable_wrapper -eq 1 ] && echo 'wrapper (sub-minute)' || echo "direct ($cron_schedule)")"
+	log_info "Cron job installed: ${cron_install_summary}"
 
-	# Display current cron entries
 	log_info "Current cron entries:"
 	crontab -l 2>/dev/null | grep -E "(vpn-monitor|^#)" || log_warn "No cron entries found"
+	return 0
 }
 
 # Install systemd service for keepalive daemon
 #
 # Installs the systemd service file for the VPN keepalive daemon.
 # Only installs if systemd is available and not in dev mode.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Service installed successfully (or skipped if not applicable)
@@ -1229,9 +1080,6 @@ install_keepalive_service() {
 # Only works if systemd is available and service is installed.
 # Uses restart instead of start so it works whether the service is already running or not.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Service enabled/started successfully (or skipped if not applicable)
 #   1: Failed to enable/start service
@@ -1254,18 +1102,15 @@ enable_and_start_keepalive_service() {
 	fi
 
 	# Check if service file exists
-	local service_file="/etc/systemd/system/vpn-keepalive.service"
-	if [[ ! -f "$service_file" ]]; then
-		log_warn "Systemd service file not found: $service_file"
+	if ! keepalive_systemd_unit_installed; then
+		log_warn "Systemd service file not found: ${KEEPALIVE_SYSTEMD_UNIT_FILE}"
 		log_warn "Install service first, then enable: systemctl enable --now vpn-keepalive"
 		return 0
 	fi
 
 	# Check if keepalive is enabled in config
 	if [[ -f "${INSTALL_DIR}/${CONFIG_NAME}" ]]; then
-		local enable_keepalive
-		enable_keepalive=$(grep -E "^ENABLE_KEEPALIVE=" "${INSTALL_DIR}/${CONFIG_NAME}" | cut -d'=' -f2 | tr -d '"' || echo "0")
-		if [[ "$enable_keepalive" != "1" ]]; then
+		if ! is_keepalive_enabled "${INSTALL_DIR}/${CONFIG_NAME}"; then
 			log_warn "ENABLE_KEEPALIVE is not set to 1 in config file"
 			log_warn "Set ENABLE_KEEPALIVE=1 in ${INSTALL_DIR}/${CONFIG_NAME}, then enable service"
 			log_info "To enable later: systemctl enable --now vpn-keepalive"
@@ -1279,35 +1124,27 @@ enable_and_start_keepalive_service() {
 
 	log_info "Enabling and starting VPN keepalive service..."
 
-	# Enable service for auto-start on boot
-	if ! systemctl enable vpn-keepalive 2>&1; then
-		log_error "Failed to enable systemd service"
-		log_warn "Keepalive daemon can still be started manually: ${INSTALL_DIR}/vpn-keepalive.sh start"
-		return 0 # Don't fail installation for optional feature
-	fi
-
-	# Start or restart service immediately
-	# Use restart instead of start so it works whether service is running or not
-	local start_output
-	start_output=$(systemctl restart vpn-keepalive 2>&1)
-	local start_exit=$?
-	if [[ $start_exit -ne 0 ]]; then
-		log_error "Failed to start/restart systemd service"
+	local start_output=""
+	if ! start_keepalive "${INSTALL_DIR}" start_output 1; then
 		if [[ -n "$start_output" ]]; then
+			log_error "Failed to start/restart systemd service"
 			log_error "Error details: $start_output"
+			# Try to get more details from systemd journal
+			local journal_output
+			journal_output=$(journalctl -u vpn-keepalive -n 10 --no-pager 2>&1 | tail -5 || true)
+			if [[ -n "$journal_output" ]]; then
+				log_error "Systemd journal output:"
+				# Use here-string to avoid subshell issues with while loop
+				while IFS= read -r line; do
+					log_error "  $line"
+				done <<<"$journal_output"
+			fi
+			log_warn "Service enabled but not started. Check status: systemctl status vpn-keepalive"
+			log_warn "Start manually: systemctl restart vpn-keepalive or ${INSTALL_DIR}/vpn-keepalive.sh start"
+		else
+			log_error "Failed to enable systemd service"
+			log_warn "Keepalive daemon can still be started manually: ${INSTALL_DIR}/vpn-keepalive.sh start"
 		fi
-		# Try to get more details from systemd journal
-		local journal_output
-		journal_output=$(journalctl -u vpn-keepalive -n 10 --no-pager 2>&1 | tail -5 || true)
-		if [[ -n "$journal_output" ]]; then
-			log_error "Systemd journal output:"
-			# Use here-string to avoid subshell issues with while loop
-			while IFS= read -r line; do
-				log_error "  $line"
-			done <<<"$journal_output"
-		fi
-		log_warn "Service enabled but not started. Check status: systemctl status vpn-keepalive"
-		log_warn "Start manually: systemctl restart vpn-keepalive or ${INSTALL_DIR}/vpn-keepalive.sh start"
 		return 0 # Don't fail installation for optional feature
 	fi
 
@@ -1321,9 +1158,6 @@ enable_and_start_keepalive_service() {
 # cron.log and vpn-monitor.log. Rotates logs daily, keeps 7 days of logs,
 # compresses old logs. Only installs in production mode (not dev mode) and
 # if logrotate is available.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Logrotate config installed successfully (or skipped if not applicable)
@@ -1395,9 +1229,6 @@ EOF
 #   - Config file exists
 #   - Cron entry exists (if cron setup was not skipped)
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Installation verified successfully
 #   1: Verification failed (errors found)
@@ -1461,9 +1292,10 @@ verify_installation() {
 	fi
 
 	# Check cron entry (only if cron setup was not skipped)
+	# Match "vpn-monitor" (not "vpn-monitor.sh") so wrapper entries also match
 	if [[ $SKIP_CRON -eq 0 ]]; then
-		if ! crontab -l 2>/dev/null | grep -q "vpn-monitor.sh"; then
-			log_warn "Cron entry not found (may have been skipped if already exists)"
+		if ! crontab -l 2>/dev/null | grep -q "vpn-monitor"; then
+			log_warn "Cron entry not found"
 		else
 			log_info "Cron entry verified"
 		fi
@@ -1480,13 +1312,10 @@ verify_installation() {
 	fi
 }
 
-# Detect local UDM IP from br0 interface
+# Detect local UDM IP from default LAN interface
 #
-# Attempts to auto-detect the local UDM internal IP address from the br0 interface.
-# Used during installation to help configure LOCAL_UDM_IP if not manually set.
-#
-# Arguments:
-#   None
+# Attempts to auto-detect the local UDM internal IP from DEFAULT_LAN_INTERFACE
+# (typically br0 on UDM). Used during installation to configure LOCAL_UDM_IP if unset.
 #
 # Returns:
 #   0: IP address detected and printed to stdout
@@ -1496,47 +1325,42 @@ verify_installation() {
 #   Prints detected IP address to stdout if found, empty string otherwise
 #
 # Note:
-#   Uses 'ip addr show br0' to extract the first IPv4 address
-#   Requires 'ip' command to be available
-detect_local_udm_ip() {
+#   Requires 'ip' command; uses first IPv4 on the default LAN interface
+detect_local_udm_ip_from_default_lan() {
+	local lan_if="${DEFAULT_LAN_INTERFACE:-br0}"
+
 	if ! check_command_available "ip"; then
 		return 1
 	fi
 
-	# Get first IPv4 address from br0 interface
-	# Format: "inet 192.168.1.1/24" -> extract "192.168.1.1"
-	local br0_ip
-	br0_ip=$(ip addr show br0 2>/dev/null | grep -oE 'inet [0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -1 | awk '{print $2}')
+	local lan_ip
+	# Note: || true prevents set -e + pipefail from killing the script if the interface has no IPv4
+	lan_ip=$(ip addr show "$lan_if" 2>/dev/null | grep -oE 'inet [0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -1 | awk '{print $2}' || true)
 
-	# Validate extracted IP address format before returning
-	if [[ -n "$br0_ip" ]] && validate_ip_address "$br0_ip"; then
-		echo "$br0_ip"
+	if [[ -n "$lan_ip" ]] && validate_ip_address "$lan_ip"; then
+		echo "$lan_ip"
 		return 0
 	fi
 
 	return 1
 }
 
-# Check and setup routes for ping connectivity
+# Ensure LOCAL_UDM_IP on default LAN and verify internal ping connectivity (install)
 #
-# Verifies that LOCAL_UDM_IP is configured and route exists on br0 interface.
-# If LOCAL_UDM_IP is not configured, attempts auto-detection from br0.
-# Adds route if needed and tests ping connectivity to all internal IPs from all locations.
-# Uses check_ping_connectivity() from detection.sh which has proper fallback logic
-# for finding ping commands (ping vs ping6, timeout handling, etc.).
-#
-# Arguments:
-#   None
+# Verifies LOCAL_UDM_IP and that it is assigned on DEFAULT_LAN_INTERFACE (typically br0).
+# Auto-detects from the default LAN interface if unset. Adds /32 via ip addr if needed.
+# Tests ping to all internal IPs from all locations using check_ping_connectivity().
 #
 # Returns:
-#   0: Route setup successful (or not needed)
-#   1: Route setup failed
+#   0: Success (or not needed)
+#   1: Failed (e.g. could not add address on default LAN)
 #
 # Side effects:
-#   - May update config file with detected LOCAL_UDM_IP
-#   - Adds route to br0 interface if needed
-#   - Tests ping connectivity to all INTERNAL_PEER_IPs from all configured locations
-check_and_setup_routes() {
+#   - May update config with detected LOCAL_UDM_IP
+#   - May run ip addr add on default LAN interface
+#   - Runs connectivity tests to configured internal IPs
+ensure_default_lan_local_ip_for_ping_install() {
+	local lan_if="${DEFAULT_LAN_INTERFACE:-br0}"
 	# Only proceed if ping checks are enabled and internal peer IPs are configured
 	if [[ "${ENABLE_PING_CHECK:-0}" -ne 1 ]]; then
 		return 0
@@ -1549,11 +1373,11 @@ check_and_setup_routes() {
 	if [[ -f "$config_file" ]]; then
 		while IFS='=' read -r key value || [[ -n "$key" ]]; do
 			# Skip comments and empty lines
-			[[ "$key" =~ ^# ]] && continue
+			is_config_comment_line "$key" && continue
 			[[ -z "$key" ]] && continue
 
 			# Check for LOCATION_*_INTERNAL pattern
-			if [[ "$key" =~ ^LOCATION_.+_INTERNAL$ ]]; then
+			if is_location_internal_var "$key"; then
 				# Remove quotes and trim whitespace
 				value=$(echo "$value" | sed "s/^[\"']//" | sed "s/[\"']$//")
 				value=$(trim "$value")
@@ -1566,19 +1390,18 @@ check_and_setup_routes() {
 	fi
 
 	if [[ $has_internal_ips -eq 0 ]]; then
-		# No internal peer IPs configured - route setup not needed
 		return 0
 	fi
 
-	log_info "Checking route setup for ping connectivity..."
+	log_info "Checking default LAN (${lan_if}) ping source (LOCAL_UDM_IP) setup..."
 
 	# Get LOCAL_UDM_IP from config
 	local local_udm_ip="${LOCAL_UDM_IP:-}"
 
 	# If LOCAL_UDM_IP is not configured, attempt auto-detection
 	if [[ -z "$local_udm_ip" ]]; then
-		log_info "LOCAL_UDM_IP not configured, attempting auto-detection from br0 interface..."
-		if local_udm_ip=$(detect_local_udm_ip 2>/dev/null); then
+		log_info "LOCAL_UDM_IP not configured, attempting auto-detection from default LAN interface (${lan_if})..."
+		if local_udm_ip=$(detect_local_udm_ip_from_default_lan 2>/dev/null); then
 			log_info "Auto-detected LOCAL_UDM_IP: $local_udm_ip"
 			# Update config file with detected IP (reuse existing config_file variable)
 			if [[ -f "$config_file" ]]; then
@@ -1586,7 +1409,7 @@ check_and_setup_routes() {
 				log_info "Updated config file with LOCAL_UDM_IP: $local_udm_ip"
 			fi
 		else
-			log_warn "Failed to auto-detect LOCAL_UDM_IP from br0 interface"
+			log_warn "Failed to auto-detect LOCAL_UDM_IP from default LAN interface (${lan_if})"
 			log_warn "Please configure LOCAL_UDM_IP manually in ${INSTALL_DIR}/${CONFIG_NAME}"
 			return 1
 		fi
@@ -1599,25 +1422,22 @@ check_and_setup_routes() {
 		return 1
 	fi
 
-	# Check if route exists, add if needed
-	if ! check_command_or_warn "ip" "Cannot detect local IP"; then
+	if ! check_command_or_warn "ip" "Cannot check default LAN interface"; then
 		return 1
 	fi
 
-	# Check if route exists on br0
-	if ip addr show br0 2>/dev/null | grep -q "inet ${local_udm_ip}/"; then
-		log_info "Route already exists on br0: $local_udm_ip/32"
+	if ip addr show "$lan_if" 2>/dev/null | grep -q "inet ${local_udm_ip}/"; then
+		log_info "Ping source IP already on default LAN (${lan_if}): $local_udm_ip/32"
 	else
-		log_info "Adding route to br0: $local_udm_ip/32"
-		if ip addr add "${local_udm_ip}/32" dev br0 2>/dev/null; then
-			log_info "Route added successfully: $local_udm_ip/32 on br0"
+		log_info "Adding /32 on default LAN (${lan_if}) for ping source: $local_udm_ip/32"
+		if ip addr add "${local_udm_ip}/32" dev "$lan_if" 2>/dev/null; then
+			log_info "Ping source address added on default LAN (${lan_if}): $local_udm_ip/32"
 		else
-			# Check if route was added by another process (race condition)
-			if ip addr show br0 2>/dev/null | grep -q "inet ${local_udm_ip}/"; then
-				log_info "Route exists on br0 (added by another process): $local_udm_ip/32"
+			if ip addr show "$lan_if" 2>/dev/null | grep -q "inet ${local_udm_ip}/"; then
+				log_info "Ping source IP now on default LAN (${lan_if}, added elsewhere): $local_udm_ip/32"
 			else
-				log_warn "Failed to add route to br0: $local_udm_ip/32"
-				log_warn "You may need to add it manually: ip addr add $local_udm_ip/32 dev br0"
+				log_warn "Failed to add ping source address on default LAN (${lan_if}): $local_udm_ip/32"
+				log_warn "You may need to add it manually: ip addr add $local_udm_ip/32 dev $lan_if"
 				return 1
 			fi
 		fi
@@ -1644,13 +1464,15 @@ check_and_setup_routes() {
 		# Collect all internal IPs from all locations
 		while IFS='=' read -r key value || [[ -n "$key" ]]; do
 			# Skip comments and empty lines
-			[[ "$key" =~ ^# ]] && continue
+			is_config_comment_line "$key" && continue
 			[[ -z "$key" ]] && continue
 
 			# Check for LOCATION_*_INTERNAL pattern
-			if [[ "$key" =~ ^LOCATION_(.+)_INTERNAL$ ]]; then
+			if is_location_internal_var "$key"; then
 				# Extract location name from variable name (e.g., LOCATION_NYC_INTERNAL -> NYC)
-				location_name="${BASH_REMATCH[1]}"
+				if ! location_name=$(extract_location_name "$key"); then
+					continue
+				fi
 
 				# Remove quotes and trim whitespace
 				value=$(echo "$value" | sed "s/^[\"']//" | sed "s/[\"']$//")
@@ -1682,7 +1504,7 @@ check_and_setup_routes() {
 		if [[ $tested_any -eq 0 ]]; then
 			log_info "No internal IPs configured for ping testing"
 		else
-			log_info "Ping connectivity tests completed (route has been added and will be used during monitoring)"
+			log_info "Ping connectivity tests completed (default LAN ping source will be used during monitoring)"
 			# Log VPN tunnel warning once if any ping tests failed (reduces noise)
 			if [[ $ping_failed_any -eq 1 ]]; then
 				log_warn "Some ping tests failed - this may be normal if the VPN tunnel is not yet established"
@@ -1698,9 +1520,6 @@ check_and_setup_routes() {
 # Checks if at least one location is configured in the config file.
 # If no locations found and not in silent mode, prompts the user to configure it.
 # This helps catch configuration issues early during installation.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Configuration is valid (or silent mode)
@@ -1723,11 +1542,11 @@ validate_config_after_install() {
 	local location_found=0
 	while IFS='=' read -r key value || [[ -n "$key" ]]; do
 		# Skip comments and empty lines
-		[[ "$key" =~ ^# ]] && continue
+		is_config_comment_line "$key" && continue
 		[[ -z "$key" ]] && continue
 
 		# Check for LOCATION_*_EXTERNAL pattern
-		if [[ "$key" =~ ^LOCATION_.+_EXTERNAL$ ]]; then
+		if is_location_external_var "$key"; then
 			# Remove quotes and trim whitespace
 			value=$(echo "$value" | sed "s/^[\"']//" | sed "s/[\"']$//")
 			value=$(trim "$value")
@@ -1751,7 +1570,7 @@ validate_config_after_install() {
 			# Not in interactive mode, but config is empty - prompt user
 			read -rp "Configure a location now? (yes/no) [yes]: " REPLY
 			echo ""
-			if [[ -z "$REPLY" ]] || [[ $REPLY =~ ^[Yy][Ee][Ss]$ ]] || [[ $REPLY =~ ^[Yy]$ ]]; then
+			if [[ -z "$REPLY" ]] || is_affirmative_reply "$REPLY"; then
 				local added_at_least_one=0
 				local first_location=1
 				local local_udm_ip_value=""
@@ -1800,7 +1619,7 @@ validate_config_after_install() {
 					if [[ -z "$REPLY" ]] || [[ $REPLY =~ ^[Nn][Oo]$ ]] || [[ $REPLY =~ ^[Nn]$ ]]; then
 						break
 					fi
-					[[ "$REPLY" =~ ^[Yy][Ee][Ss]$ ]] || [[ "$REPLY" =~ ^[Yy]$ ]] || break
+					is_affirmative_reply "$REPLY" || break
 				done
 				if [[ $added_at_least_one -eq 1 ]]; then
 					log_info "Note: IP addresses will be validated when the monitor runs"
@@ -1829,9 +1648,6 @@ validate_config_after_install() {
 # Shows configuration file location, testing instructions, and persistence notes.
 # Skips output in silent mode.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 display_next_steps() {
@@ -1851,6 +1667,10 @@ display_next_steps() {
 	echo "     LOCATION_<NAME>_EXTERNAL=\"external_ip\""
 	echo "     LOCATION_<NAME>_INTERNAL=\"internal_ip\" (optional)"
 	echo "     Example: LOCATION_NYC_EXTERNAL=\"203.0.113.1\""
+	echo ""
+	echo "  3. Default mode is observe-only (detect and log; no recovery)."
+	echo "     Enable recovery when ready:"
+	echo "     ${INSTALL_DIR}/vpn-monitor-control.sh start"
 	echo ""
 	echo "  4. Test the script manually:"
 	echo "     ${INSTALL_DIR}/${SCRIPT_NAME}"
@@ -1879,7 +1699,12 @@ display_next_steps() {
 			echo ""
 			echo "  Or manually restore the cron job:"
 			echo "    crontab -e"
-			echo "    # Add: $(grep CRON_SCHEDULE "${INSTALL_DIR}/${CONFIG_NAME}" 2>/dev/null | cut -d'=' -f2 | tr -d '"' || echo "*/1 * * * *") ${INSTALL_DIR}/${SCRIPT_NAME} >> ${INSTALL_DIR}/logs/cron.log 2>&1"
+			local _cron_user_hint="*/1 * * * *"
+			local _h=""
+			if [[ -f "${INSTALL_DIR}/${CONFIG_NAME}" ]] && _h=$(get_config_var_value_from_file "${INSTALL_DIR}/${CONFIG_NAME}" "CRON_SCHEDULE" 2>/dev/null) && [[ -n "$_h" ]]; then
+				_cron_user_hint="$_h"
+			fi
+			echo "    # Add: ${_cron_user_hint} ${INSTALL_DIR}/${SCRIPT_NAME} >> ${INSTALL_DIR}/logs/cron.log 2>&1"
 			log_warn "═══════════════════════════════════════════════════════════════"
 			echo ""
 			log_info "Persistence Notes:"
@@ -1903,9 +1728,6 @@ display_next_steps() {
 # Display help message
 #
 # Prints usage information and available options for the install script.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -2120,9 +1942,10 @@ main() {
 		fi
 
 		# Ensure ENABLE_KEEPALIVE=1 in config file
-		if grep -q "^ENABLE_KEEPALIVE=" "${INSTALL_DIR}/${CONFIG_NAME}" 2>/dev/null; then
+		local _cur_ka
+		if _cur_ka=$(get_config_var_value_from_file "${INSTALL_DIR}/${CONFIG_NAME}" "ENABLE_KEEPALIVE" 2>/dev/null); then
 			# Update existing setting
-			if [[ "$(grep "^ENABLE_KEEPALIVE=" "${INSTALL_DIR}/${CONFIG_NAME}" | cut -d'=' -f2 | tr -d '"')" != "1" ]]; then
+			if [[ "$_cur_ka" != "1" ]]; then
 				log_info "Setting ENABLE_KEEPALIVE=1 in config file..."
 				sed -i 's/^ENABLE_KEEPALIVE=.*/ENABLE_KEEPALIVE=1/' "${INSTALL_DIR}/${CONFIG_NAME}"
 			fi
@@ -2167,19 +1990,22 @@ main() {
 
 	install_scripts
 
+	init_operating_mode_state
+
 	# Validate configuration after installation
 	validate_config_after_install
 
-	# Check and setup routes for ping connectivity (if ping checks enabled)
-	# Load config values needed for route setup
+	# Ensure default LAN ping source and test internal connectivity (if ping checks enabled).
 	if [[ -f "${INSTALL_DIR}/${CONFIG_NAME}" ]]; then
-		# Source config to get ENABLE_PING_CHECK, LOCAL_UDM_IP
-		# Note: Internal IPs are now checked from location-based config in check_and_setup_routes()
-		# shellcheck source=/dev/null
-		source "${INSTALL_DIR}/${CONFIG_NAME}" 2>/dev/null || true
-		ENABLE_PING_CHECK="${ENABLE_PING_CHECK:-1}"
-		LOCAL_UDM_IP="${LOCAL_UDM_IP:-}"
-		check_and_setup_routes || log_warn "Route setup completed with warnings (ping checks may not work until LOCAL_UDM_IP is configured)"
+		# Treat a missing key OR an empty assignment (ENABLE_PING_CHECK=) as the default.
+		if ! ENABLE_PING_CHECK=$(get_config_var_value_from_file "${INSTALL_DIR}/${CONFIG_NAME}" "ENABLE_PING_CHECK" 2>/dev/null) || [[ -z "$ENABLE_PING_CHECK" ]]; then
+			ENABLE_PING_CHECK="1"
+		fi
+		if ! LOCAL_UDM_IP=$(get_config_var_value_from_file "${INSTALL_DIR}/${CONFIG_NAME}" "LOCAL_UDM_IP" 2>/dev/null); then
+			LOCAL_UDM_IP=""
+		fi
+		export ENABLE_PING_CHECK LOCAL_UDM_IP
+		ensure_default_lan_local_ip_for_ping_install || log_warn "Default LAN ping source setup completed with warnings (ping checks may not work until LOCAL_UDM_IP is configured)"
 	fi
 
 	# Setup cron only if not skipped
@@ -2197,7 +2023,9 @@ main() {
 	# Enable and start keepalive service if enabled in config
 	if [[ -f "${INSTALL_DIR}/${CONFIG_NAME}" ]]; then
 		local enable_keepalive
-		enable_keepalive=$(grep -E "^ENABLE_KEEPALIVE=" "${INSTALL_DIR}/${CONFIG_NAME}" 2>/dev/null | cut -d'=' -f2 | tr -d '"' || echo "0")
+		if ! enable_keepalive=$(get_config_var_value_from_file "${INSTALL_DIR}/${CONFIG_NAME}" "ENABLE_KEEPALIVE" 2>/dev/null); then
+			enable_keepalive="0"
+		fi
 		if [[ "$enable_keepalive" == "1" ]]; then
 			enable_and_start_keepalive_service
 		else

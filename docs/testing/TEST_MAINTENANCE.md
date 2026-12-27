@@ -1,7 +1,7 @@
 # Test Maintenance Procedures
 
 **Date**: 2026-01-02  
-**Last Updated**: 2026-01-19  
+**Last Updated**: 2026-04-26  
 **Status**: Active
 
 ---
@@ -64,7 +64,7 @@ This document describes comprehensive procedures for maintaining the test suite,
 When reviewing code changes, ensure:
 
 - [ ] **New Code Has Tests**: All new functionality has corresponding tests
-- [ ] **Tests Follow Patterns**: Tests use established patterns from `tests/TEST_PATTERNS.md`
+- [ ] **Tests Follow Patterns**: Tests use established patterns from `docs/testing/TEST_PATTERNS.md`
 - [ ] **Tests Are Isolated**: Tests don't depend on other tests
 - [ ] **Tests Are Clear**: Test names and comments clearly describe what is being tested
 - [ ] **Tests Cover Edge Cases**: Error paths and edge cases are tested
@@ -131,6 +131,8 @@ load fixtures/vpn_active
     # ... test code
 }
 ```
+
+For multi-location scenarios (2–3 named locations, per-location state healthy/failing/idle, optional system-wide/network-partition state), use `load fixtures/vpn_multi_location` and `setup_vpn_multi_location_fixture`. Spec format is `NAME:IP:STATE`; IP must be IPv4 (colons in IPv6 would break parsing). See `tests/test_fixtures_vpn_multi_location.sh`.
 
 **Extract Helper Functions**:
 ```bash
@@ -250,9 +252,9 @@ EOF
 
 For comprehensive troubleshooting information including common issues, debugging procedures, and solutions, see:
 
-- **[BATS Guide - Troubleshooting](../docs/BATS_GUIDE.md#troubleshooting)** - Common test issues, advanced debugging techniques, and solutions
-- **[BATS Guide - Mock Setup Debugging](../docs/BATS_GUIDE.md#mock-setup-debugging-checklist)** - Mock-specific troubleshooting
-- **[Flaky Test Detection](../docs/BATS_GUIDE.md#flaky-test-detection)** - Identifying and fixing flaky tests
+- **[BATS Guide - Troubleshooting](BATS_GUIDE.md#troubleshooting)** - Common test issues, advanced debugging techniques, and solutions
+- **[BATS Guide - Mock Setup Debugging](BATS_GUIDE.md#mock-setup-debugging-checklist)** - Mock-specific troubleshooting
+- **[Flaky Test Detection](BATS_GUIDE.md#flaky-test-detection)** - Identifying and fixing flaky tests
 
 **Quick Reference**:
 - **Test Failures**: Run with `bats --verbose` or `BATSLIB_TEMP_PRESERVE_ON_FAILURE=1`
@@ -282,6 +284,8 @@ setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 "" 'TIER1_THRESHOLD=1' 'ENA
 - Test fails with "Executed 0 instead of expected 1 tests" (BATS warning)
 - Test setup appears to succeed but test doesn't run
 - Fixture function receives wrong parameter values
+
+**Guard against silent failure**: All fixture setup calls should use `|| fail "Fixture setup failed"` so that a non-zero return from the fixture fails the test immediately with a clear message instead of continuing with an incomplete environment.
 
 **Fixture Parameter Patterns**:
 
@@ -325,6 +329,22 @@ setup_vpn_active_fixture "${TEST_PEER_IP}" 1000 2000 "" 'TIER1_THRESHOLD=1' 'TIE
 **Related Documentation**:
 - See [tests/fixtures/README.md](../../tests/fixtures/README.md) for complete fixture reference
 - See [Test Patterns](TEST_PATTERNS.md) for fixture usage patterns
+
+### Resource monitoring vs. full `vpn-monitor.sh` run
+
+**Problem**: A test runs `vpn-monitor.sh` (or a generated test copy) and expects state after `process_locations`—for example, incremented per-peer failure counters or `${STATE_DIR}/.cron_checked`—but assertions fail intermittently. The script still exits 0.
+
+**Root cause**: `validate_monitor_state` calls `check_system_resources` before the cron check and before `process_locations` (via `main()`). If resource monitoring is enabled and the host appears constrained, `check_system_resources` fails and the script **exits 0 early**, so later logic never runs. Pre-seeded state files and logs may look “unchanged.”
+
+**Mitigation (when the test is not about resource throttling)**: set `ENABLE_RESOURCE_MONITORING=0` in the test config (e.g. in `setup_test_vpn_monitor` or `setup_vpn_active_fixture` extra config) so the run is deterministic. Keep dedicated coverage in `test_resources.sh` (and similar) for the resource-monitoring path itself.
+
+### Restricted `/var/spool/cron` (sandboxes, minimal runners)
+
+**Problem**: Full-entrypoint runs in `tests/test_state.sh` (and similar) sometimes print `mkstemp: Permission denied` under `/var/spool/cron/` and assertions on per-peer counter files diverge—for example expecting `0` after recovery but observing `1`—even though `run bash "$TEST_SCRIPT" --fake` reports success.
+
+**Root cause**: The monitor touches system cron bookkeeping during its run when that directory is not writable (e.g. locked-down sandbox or stripped CI image).
+
+**Mitigation**: Run those files in an environment where the normal filesystem is visible, or recognize the stderr signature as environmental noise. Optional longer-term fix: steer install/cron side effects fully away from the global spool in test-generated scripts (tracked as broader test-hardening in `FUTURE.md`).
 
 ### Common Mock Pattern Issues
 
@@ -403,6 +423,31 @@ EOF
 **Related Documentation**:
 - See `lib/detection/xfrm_detection.sh:execute_xfrm_state_command()` for implementation details
 - See `tests/test_helper.bash:mock_ip_xfrm_state()` for helper function example
+
+### xfrm mock state in multi-phase tests
+
+**Rule:** If a test runs the script (or recovery) more than once while using the same xfrm mock that tracks state (e.g. `mock_ip_xfrm_bidirectional_sa`, `mock_ip_xfrm_asymmetric_sa`, `mock_ip_xfrm_sa_count_mismatch`, `mock_ip_xfrm_timing_delay`), you **must** call `clear_xfrm_mock_state()` between phases. These mocks create state files (deletion flags, SA counters) under `TEST_DIR`; without clearing, the second phase sees stale state and the test can false-pass.
+
+**Example (default paths):**
+```bash
+# Phase 1
+mock_ip_xfrm_bidirectional_sa "${TEST_LOCAL_IP}" "${TEST_PEER_IP}"
+add_mock_to_path
+run bash "$TEST_SCRIPT"
+assert_success
+
+# Phase 2: reset mock state so mock behaves as "before deletion" again
+clear_xfrm_mock_state "${TEST_DIR}/sas_deleted" "${TEST_DIR}/MOCK_SAS_DELETED_FILE"
+run bash "$TEST_SCRIPT"
+assert_success
+
+remove_mock_from_path
+```
+
+For `mock_ip_xfrm_timing_delay`, also pass the call counter path:  
+`clear_xfrm_mock_state "${TEST_DIR}/sas_deleted" "${TEST_DIR}/MOCK_SAS_DELETED_FILE" "${TEST_DIR}/check_count"`.
+
+**References:** `tests/helpers/mocks.bash` (xfrm mock header), `tests/helpers/README.md` (mocks.bash section).
 
 ## Test Performance Optimization
 
@@ -563,7 +608,7 @@ bats --timing tests/
 ### General Principles
 
 1. **Keep Tests Simple**: Tests should be easy to understand and maintain
-2. **Use Patterns**: Follow established patterns from `tests/TEST_PATTERNS.md`
+2. **Use Patterns**: Follow established patterns from `docs/testing/TEST_PATTERNS.md`
 3. **Maintain Isolation**: Ensure tests don't depend on each other
 4. **Clean Up**: Always clean up mocks, temp files, and state
 5. **Document Changes**: Update documentation when patterns change

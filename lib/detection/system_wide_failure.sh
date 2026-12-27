@@ -4,16 +4,13 @@
 # Detects when all (or majority of) VPNs fail simultaneously
 # and triggers different recovery strategy for infrastructure-level issues
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Get system-wide failure state file path
 #
 # Returns the full file path for the system-wide failure state file.
 # Uses SYSTEM_WIDE_FAILURE_STATE_FILE if set, otherwise defaults to ${STATE_DIR}/system_wide_failure_state.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -38,9 +35,6 @@ get_system_wide_failure_state_file() {
 # System-wide failure state is global since infrastructure issues affect all peers.
 # Validates file format, recovering corrupted files automatically.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -60,22 +54,7 @@ get_system_wide_failure_state_file() {
 get_system_wide_failure_state() {
 	local state_file
 	state_file=$(get_system_wide_failure_state_file)
-
-	if file_exists_and_readable "$state_file"; then
-		local value
-		value=$(cat "$state_file" 2>/dev/null || echo "0")
-		# Validate value (must be 0 or 1)
-		if [[ "$value" =~ ^[01]$ ]]; then
-			echo "$value"
-		else
-			# Corrupted file, backup and recover
-			handle_error "WARNING" "SYSTEM" "System-wide failure state file corrupted (recovering): $state_file" 0
-			recover_corrupted_state_file "$state_file" "0" "integer"
-			echo "0"
-		fi
-	else
-		echo "0"
-	fi
+	read_validated_state_file "$state_file" "0" "System-wide failure state file" "binary"
 }
 
 # Set system-wide failure state
@@ -110,15 +89,7 @@ set_system_wide_failure_state() {
 	local state_file
 	state_file=$(get_system_wide_failure_state_file)
 
-	# Validate value (must be 0 or 1)
-	if [[ ! "$state_value" =~ ^[01]$ ]]; then
-		handle_error "ERROR" "SYSTEM" "Invalid system-wide failure state value (expected 0 or 1): $state_value" 0
-		return 1
-	fi
-
-	# Atomic write
-	if ! atomic_write_file "$state_file" "$state_value"; then
-		handle_error "ERROR" "SYSTEM" "Failed to update system-wide failure state file: $state_file" 0
+	if ! write_validated_state_file "$state_file" "$state_value" "system-wide failure state" "binary"; then
 		return 1
 	fi
 
@@ -136,9 +107,6 @@ set_system_wide_failure_state() {
 #
 # Returns the full file path for the system-wide failure detection timestamp file.
 # This tracks when a system-wide failure was first detected.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -161,9 +129,6 @@ get_system_wide_failure_timestamp_file() {
 # Retrieves the Unix timestamp when system-wide failure was first detected.
 # Returns 0 if no timestamp is stored or file is corrupted.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds
 #
@@ -182,22 +147,7 @@ get_system_wide_failure_timestamp_file() {
 get_system_wide_failure_timestamp() {
 	local timestamp_file
 	timestamp_file=$(get_system_wide_failure_timestamp_file)
-
-	if file_exists_and_readable "$timestamp_file"; then
-		local value
-		value=$(cat "$timestamp_file" 2>/dev/null || echo "0")
-		# Validate value (must be numeric)
-		if [[ "$value" =~ ^[0-9]+$ ]]; then
-			echo "$value"
-		else
-			# Corrupted file, backup and recover
-			handle_error "WARNING" "SYSTEM" "System-wide failure timestamp file corrupted (recovering): $timestamp_file" 0
-			recover_corrupted_state_file "$timestamp_file" "0" "integer"
-			echo "0"
-		fi
-	else
-		echo "0"
-	fi
+	read_validated_state_file "$timestamp_file" "0" "System-wide failure timestamp file" "integer"
 }
 
 # Set system-wide failure detection timestamp
@@ -227,20 +177,7 @@ set_system_wide_failure_timestamp() {
 	local timestamp_value="$1"
 	local timestamp_file
 	timestamp_file=$(get_system_wide_failure_timestamp_file)
-
-	# Validate value (must be numeric)
-	if [[ ! "$timestamp_value" =~ ^[0-9]+$ ]]; then
-		handle_error "ERROR" "SYSTEM" "Invalid system-wide failure timestamp value (expected numeric): $timestamp_value" 0
-		return 1
-	fi
-
-	# Atomic write
-	if ! atomic_write_file "$timestamp_file" "$timestamp_value"; then
-		handle_error "ERROR" "SYSTEM" "Failed to update system-wide failure timestamp file: $timestamp_file" 0
-		return 1
-	fi
-
-	return 0
+	write_validated_state_file "$timestamp_file" "$timestamp_value" "system-wide failure timestamp" "integer"
 }
 
 # Detect system-wide failure
@@ -341,9 +278,6 @@ detect_system_wide_failure() {
 # Determines if recovery should be coordinated (only one location attempts recovery)
 # when a system-wide failure is detected. This prevents recovery cascades and rate limiting.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Recovery should be coordinated
 #   1: Normal per-location recovery should proceed
@@ -383,9 +317,6 @@ should_coordinate_recovery() {
 #
 # Returns the full file path for the system-wide failure recovery coordinator file.
 # This tracks which location is designated to attempt recovery during system-wide failures.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -485,9 +416,6 @@ should_location_attempt_recovery() {
 #
 # Clears the recovery coordinator when system-wide failure is resolved.
 # Should be called when system-wide failure state is cleared.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds (non-fatal if file doesn't exist)

@@ -5,7 +5,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 set -euo pipefail
@@ -31,6 +31,18 @@ UNINSTALL_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Source shared common functions (logging, root check)
 # shellcheck source=lib/common.sh
 source "${UNINSTALL_SCRIPT_DIR}/lib/common.sh"
+
+# Cron removal (shared with install.sh and vpn-monitor-control.sh)
+# shellcheck source=lib/logging.sh
+source "${UNINSTALL_SCRIPT_DIR}/lib/logging.sh"
+# shellcheck source=lib/config/config_loading.sh
+source "${UNINSTALL_SCRIPT_DIR}/lib/config/config_loading.sh"
+# shellcheck source=lib/control/cron_control.sh
+source "${UNINSTALL_SCRIPT_DIR}/lib/control/cron_control.sh"
+# shellcheck source=lib/control/keepalive_control.sh
+source "${UNINSTALL_SCRIPT_DIR}/lib/control/keepalive_control.sh"
+# shellcheck source=lib/control/wrapper_control.sh
+source "${UNINSTALL_SCRIPT_DIR}/lib/control/wrapper_control.sh"
 
 # Validate installation directory path is safe
 #
@@ -101,10 +113,7 @@ check_installation() {
 # Remove cron entry
 #
 # Removes the VPN monitor cron job entry from the root crontab.
-# Filters out lines containing "vpn-monitor.sh" and updates crontab.
-#
-# Arguments:
-#   None
+# Delegates to lib/control/cron_control.sh; verifies removal for uninstall safety.
 #
 # Returns:
 #   0: Cron entry removed successfully (or didn't exist)
@@ -115,27 +124,8 @@ check_installation() {
 remove_cron() {
 	log_info "Removing cron job..."
 
-	# Check if cron entry exists (matches both vpn-monitor.sh and vpn-monitor-wrapper.sh)
-	local crontab_content
-	crontab_content=$(crontab -l 2>/dev/null || echo "")
-	if echo "$crontab_content" | grep -q "vpn-monitor"; then
-		# Remove cron entry - only update crontab if there are other entries
-		local filtered_content
-		filtered_content=$(echo "$crontab_content" | grep -v "vpn-monitor")
-		if [ -n "$filtered_content" ]; then
-			if ! echo "$filtered_content" | crontab - 2>/dev/null; then
-				log_error "Failed to update crontab"
-				return 1
-			fi
-		else
-			# No other entries, clear crontab entirely
-			if ! crontab -r 2>/dev/null; then
-				log_warn "Failed to clear crontab (may not have permission or crontab already empty)"
-				# Don't fail if crontab is already empty - verification will catch if cron still exists
-			fi
-		fi
-
-		# Verify removal
+	if has_vpn_monitor_cron_entry; then
+		remove_vpn_monitor_cron
 		if crontab -l 2>/dev/null | grep -q "vpn-monitor"; then
 			log_error "Failed to remove cron job - verification check failed"
 			return 1
@@ -152,9 +142,6 @@ remove_cron() {
 #
 # Removes the logrotate configuration file for application log rotation.
 # Only removes if the file exists and we have write access.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Logrotate config removed successfully (or didn't exist)
@@ -244,7 +231,7 @@ handle_config_file() {
 			log_info "Configuration file found: $CONFIG_FILE"
 			read -p "Do you want to remove the configuration file? (yes/no) [no]: " -r
 			echo ""
-			if [[ $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
+			if is_affirmative_reply "$REPLY"; then
 				should_remove="yes"
 			else
 				should_remove="no"
@@ -323,7 +310,7 @@ handle_logs_dir() {
 			log_info "Logs directory found: $LOGS_DIR"
 			read -p "Do you want to remove the logs directory? (yes/no) [no]: " -r
 			echo ""
-			if [[ $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
+			if is_affirmative_reply "$REPLY"; then
 				should_remove="yes"
 			else
 				should_remove="no"
@@ -397,7 +384,7 @@ handle_state_dir() {
 			log_info "State directory found: $STATE_DIR"
 			read -p "Do you want to remove the state directory? (yes/no) [no]: " -r
 			echo ""
-			if [[ $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
+			if is_affirmative_reply "$REPLY"; then
 				should_remove="yes"
 			else
 				should_remove="no"
@@ -614,9 +601,6 @@ remove_installation_dir() {
 # Disables, stops, and removes the systemd service file for the VPN keepalive daemon.
 # Only removes if systemd is available and service exists.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds (warnings logged but don't fail)
 #
@@ -664,9 +648,6 @@ remove_keepalive_service() {
 # Stops the VPN keepalive daemon if it is running.
 # This ensures the daemon is cleanly stopped before uninstallation.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Always succeeds (warnings logged but don't fail)
 #
@@ -681,21 +662,22 @@ stop_keepalive_daemon() {
 	local keepalive_script="${INSTALL_DIR}/vpn-keepalive.sh"
 	local pidfile="${INSTALL_DIR}/state/vpn-keepalive.pid"
 
-	# Try to use keepalive script's stop command if available
 	if [[ -f "$keepalive_script" ]] && [[ -x "$keepalive_script" ]]; then
 		if "$keepalive_script" status >/dev/null 2>&1; then
 			log_info "Stopping VPN keepalive daemon..."
-			"$keepalive_script" stop >/dev/null 2>&1 || log_warn "Failed to stop keepalive daemon via script"
 		fi
-	# Fallback: check PID file directly
-	elif [[ -f "$pidfile" ]] && file_exists_and_readable "$pidfile"; then
+	fi
+
+	stop_keepalive "$INSTALL_DIR"
+
+	# Fallback when script is unavailable but a stale PID file remains
+	if [[ ! -x "$keepalive_script" ]] && [[ -f "$pidfile" ]] && file_exists_and_readable "$pidfile"; then
 		local pid
 		pid=$(cat "$pidfile" 2>/dev/null || echo "")
 		if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
 			log_info "Stopping VPN keepalive daemon (PID: $pid)..."
 			kill -TERM "$pid" 2>/dev/null || true
 			sleep 1
-			# Force kill if still running
 			if kill -0 "$pid" 2>/dev/null; then
 				kill -KILL "$pid" 2>/dev/null || true
 			fi
@@ -710,9 +692,6 @@ stop_keepalive_daemon() {
 # This is a safety cleanup to ensure complete removal.
 # When config is kept in-place, the find command should remove the lockfile,
 # but this provides an additional safety net.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds (warnings logged but don't fail)
@@ -744,9 +723,6 @@ cleanup_lockfile() {
 #   - Cron entry no longer exists
 #   - Logrotate configuration no longer exists
 # Logs errors for any components that still exist unexpectedly.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Uninstallation verified successfully (all components removed or properly preserved)
@@ -885,8 +861,8 @@ verify_uninstallation() {
 		fi
 	fi
 
-	# Check cron entry is gone
-	if crontab -l 2>/dev/null | grep -q "vpn-monitor.sh"; then
+	# Check cron entry is gone (matches both vpn-monitor.sh and vpn-monitor-wrapper.sh)
+	if crontab -l 2>/dev/null | grep -q "vpn-monitor"; then
 		log_error "Cron entry still exists"
 		errors=$((errors + 1))
 	else
@@ -925,9 +901,6 @@ verify_uninstallation() {
 # Displays a summary of what was removed during uninstallation.
 # Shows confirmation that VPN Monitor has been completely removed.
 # Lists any preserved items (config, logs, state) if they were kept.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Always succeeds
@@ -1111,12 +1084,13 @@ parse_args() {
 #   7. Handle state directory (prompt or use flag)
 #   8. Remove cron entry
 #   9. Remove logrotate config
-#  10. Remove keepalive service
-#  11. Stop keepalive daemon
-#  12. Remove installation directory (or files except preserved items if kept)
-#  13. Clean up stale lockfiles
-#  14. Verify uninstallation
-#  15. Display summary
+#  10. Stop monitor wrapper if running
+#  11. Remove keepalive service
+#  12. Stop keepalive daemon
+#  13. Remove installation directory (or files except preserved items if kept)
+#  14. Clean up stale lockfiles
+#  15. Verify uninstallation
+#  16. Display summary
 main() {
 	log_info "UDM VPN Monitor Uninstallation"
 	log_info "================================="
@@ -1156,7 +1130,7 @@ main() {
 		echo ""
 		read -p "Are you sure you want to continue? (yes/no): " -r
 		echo ""
-		if [[ ! $REPLY =~ ^[Yy][Ee][Ss]$ ]]; then
+		if ! is_affirmative_reply "$REPLY"; then
 			log_info "Uninstallation cancelled"
 			exit 0
 		fi
@@ -1182,6 +1156,9 @@ main() {
 
 	# Remove components - continue even if individual steps fail
 	# to ensure maximum cleanup is attempted
+	# Stop wrapper before deleting install tree (avoids racing a live process)
+	stop_monitor_wrapper || true
+	rm -f "${STATE_DIR}/operating_mode" 2>/dev/null || true
 	if ! remove_cron; then
 		log_warn "Failed to remove cron job, but continuing with uninstallation"
 	fi

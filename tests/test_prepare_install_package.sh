@@ -34,18 +34,33 @@ EXPECTED_LIB_FILES=(
 )
 
 EXPECTED_MODULE_DIRS=(
+	"manage/lib"
 	"lib/detection"
 	"lib/recovery"
 	"lib/config"
 	"lib/state"
+	"lib/control"
 )
 
 EXPECTED_SCRIPT_FILES=(
-	"scripts/migrate-config-to-locations.sh"
-	"scripts/anonymize-logs.sh"
-	"scripts/deploy-to-udm.sh"
-	"scripts/deploy-to-udms.sh"
-	"scripts/deploy-udms.conf.example"
+	"scripts/anonymize/anonymize-all.sh"
+	"scripts/anonymize/anonymize-firewall.sh"
+	"scripts/anonymize/anonymize-ip-rules.sh"
+	"scripts/anonymize/anonymize-ipset.sh"
+	"scripts/anonymize/anonymize-logs.sh"
+	"manage/centralize-logs.sh"
+	"manage/centralize.conf.example"
+	"manage/deploy-registry.sh"
+	"manage/deploy-to-udm.sh"
+	"manage/deploy-to-udms.sh"
+	"manage/deploy-udms.conf.example"
+	"manage/control-remote-udm.sh"
+	"manage/control-udms.conf.example"
+	"manage/uninstall-from-udm.sh"
+	"manage/uninstall-from-udms.sh"
+	"manage/status-udms.sh"
+	"manage/pull-config-from-udms.sh"
+	"manage/push-config-to-udms.sh"
 )
 
 # bats test_tags=category:unit

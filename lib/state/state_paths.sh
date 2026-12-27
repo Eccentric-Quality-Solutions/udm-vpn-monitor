@@ -3,7 +3,7 @@
 # State file path management
 # Handles path generation and sanitization for state files
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Sanitize peer IP for use in filenames
@@ -73,8 +73,7 @@ sanitize_peer_ip() {
 #   For connection_name key, location name is ignored (per-peer only, no location).
 #
 #   Files intentionally outside this abstraction layer (global state, not per-peer/location):
-#   - RESTART_COUNT_FILE: Global restart tracking
-#   - COOLDOWN_UNTIL_FILE: Global cooldown
+#   - RESTART_COUNT_FILE: Global restart timestamps for rate limiting (with MIN_RESTART_INTERVAL_SECONDS; no separate cooldown_until file)
 #   - NETWORK_PARTITION_STATE_FILE: Global network partition state
 #   - LOCKFILE: Global lockfile
 #   - PIDFILE: Global PID file for keepalive daemon
@@ -158,9 +157,6 @@ get_peer_state_file_path() {
 #
 # Returns the full file path for the network partition state file.
 # Uses NETWORK_PARTITION_STATE_FILE if set, otherwise defaults to ${STATE_DIR}/network_partition_state.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Success (path printed)

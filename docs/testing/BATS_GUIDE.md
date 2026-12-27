@@ -94,7 +94,7 @@ The `run` command:
 - Captures exit status to `$status`
 - Splits output into lines in `$lines` array
 
-**Important**: Because `run` executes in a subshell, global variables set with `declare -g` inside the function will not persist to the parent shell. If you need to check return values from a function that uses nameref arrays, call the function directly (not with `run`) and use `set +e` / `set -e` to handle non-zero exit codes:
+**Important**: Because `run` executes in a subshell, global variables set with `declare -g` inside the function will not persist to the parent shell. If you need to check return values from a function that uses nameref arrays, call the function directly (not with `run`) and capture a non-zero exit without letting Bats treat the failed command as a test failure. Prefer `||` over `set +e` (a function that returns 1 can still be reported as a failed command in some Bats/errexit situations):
 
 ```bash
 # ❌ Wrong: Nameref arrays won't persist in subshell
@@ -102,16 +102,16 @@ run select_recovery_strategy "${TEST_PEER_IP}" 2 "recovery_info"
 assert_failure
 assert_equal "${recovery_info[strategy]}" "unavailable"  # This will be empty!
 
-# ✅ Correct: Call directly to preserve nameref array values
+# ✅ Correct: Call directly; capture status with `||` (works with expected non-zero)
 declare -A recovery_info
-set +e
-select_recovery_strategy "${TEST_PEER_IP}" 2 "recovery_info"
-local exit_code=$?
-set -e
+local exit_code=0
+select_recovery_strategy "${TEST_PEER_IP}" 2 "recovery_info" || exit_code=$?
 assert_equal "$exit_code" 1
 assert_equal "${recovery_info[strategy]}" "unavailable"  # This will work
 assert_equal "${recovery_info[available]}" "0"
 ```
+
+**Log assertions and `format_peer_ip_display`**: Log lines from recovery/orchestration code use `format_peer_ip_display` for the peer, which formats a single address as `($ip)` (parentheses), not a bare IP. Assert on the same format when matching full messages.
 
 ## BATS Helper Libraries
 
@@ -245,7 +245,7 @@ We have a comprehensive `test_helper.bash` file that provides:
 
 3. **Mock Functions**: Utilities to create mock commands (`mock_ip_xfrm_state`, `mock_ping`, `mock_ipsec`) that simulate system behavior for isolated testing.
 
-4. **Setup Helpers**: Functions like `setup_test_vpn_monitor`, `setup_test_config` that create consistent test environments. For state files, use `set_peer_state` directly.
+4. **Setup Helpers**: Functions like `setup_test_vpn_monitor`, `setup_test_location_config` that create consistent test environments. For state files, use `set_peer_state` directly.
 
 5. **Environment Setup**: Functions to create test directories and configure test environments.
 
@@ -271,7 +271,7 @@ For detailed CI/CD integration information, see [CI/CD Integration](#cicd-integr
 
 ### Usage Pattern Examples
 
-> **Note**: For standardized patterns and best practices, see **[Test Patterns](../tests/TEST_PATTERNS.md)**. The examples below demonstrate common usage patterns.
+> **Note**: For standardized patterns and best practices, see **[Test Patterns](TEST_PATTERNS.md)**. The examples below demonstrate common usage patterns.
 
 **1. Test Structure**:
 ```bash
@@ -441,7 +441,7 @@ load fixtures/vpn_active
 }
 ```
 
-See [Test Patterns - Test Fixtures](../docs/TEST_PATTERNS.md#4-test-fixtures) for detailed fixture documentation with all arguments, examples, and usage patterns.
+See [Test Patterns - Test Fixtures](TEST_PATTERNS.md#4-test-fixtures) for detailed fixture documentation with all arguments, examples, and usage patterns.
 
 **8. Direct Library Function Testing**:
 For testing library functions directly (unit testing), source the library files in your test:
@@ -892,7 +892,7 @@ BATS is a powerful testing framework for Bash scripts. Our current implementatio
 For current test suite statistics including test counts, coverage, and organization, see:
 
 - **[Test Categories](#test-categories)** - Current test counts and organization
-- **[Test Coverage](../docs/TEST_PATTERNS.md#test-coverage)** - Current coverage statistics and goals
+- **[Test Coverage](TEST_PATTERNS.md#test-coverage)** - Current coverage statistics and goals
 
 ### Key Features Implemented
 
@@ -920,7 +920,7 @@ Our test suite leverages BATS best practices and includes:
 
 This section provides quick access to the most common patterns and commands used in our BATS test suite.
 
-> **Note**: For standardized patterns and best practices, see **[Test Patterns](../tests/TEST_PATTERNS.md)**. This Quick Reference is for quick lookup of common syntax and patterns.
+> **Note**: For standardized patterns and best practices, see **[Test Patterns](TEST_PATTERNS.md)**. This Quick Reference is for quick lookup of common syntax and patterns.
 
 ### Essential Test Structure
 
@@ -1002,6 +1002,8 @@ assert_file_permission 755 "$file"
 assert_log_contains "$LOG_FILE" "message"
 assert_log_not_contains "$LOG_FILE" "message"
 ```
+
+**Config invalid-value tests:** Do not assert vague outcomes such as "uses default or fails gracefully" (that accepts any behavior). Use `lib/config_schema.sh` and validation code: for **required** settings, expect validation failure in fake mode (typically exit `3` with stderr/log hints); for **optional** settings with schema defaults, expect success and a log line containing the variable and `using default`.
 
 **Value Comparisons**:
 ```bash
@@ -1131,7 +1133,6 @@ bats tests/ -f "VPN status"
 
 **Setup Functions**:
 - `setup_test_vpn_monitor` - Complete VPN monitor setup
-- `setup_test_config` - Create config file (legacy format)
 - `setup_test_location_config` - Create location-based config file
 - `setup_location_config_and_load` - Create and load location config
 - `setup_mock_vpn_environment` - Setup mocks
@@ -1799,14 +1800,14 @@ By default, slow tests are excluded to speed up local development:
 ```
 
 This runs all test files except the slow test files listed below. Fast tests include:
-- Script-specific tests: `test_analyze_logs.sh`, `test_check_config.sh`, `test_check_utilities.sh`, `test_helper_functions.sh`, `test_install.sh`, `test_uninstall.sh`, `test_vpn_monitor.sh`, `test_prepare_install_package.sh`, `test_vpn_keepalive.sh`, `test_migration.sh`
-- Configuration tests (split files): `test_config_loading.sh`, `test_config_validation.sh`, `test_config_large_values.sh`, `test_config_overrides.sh`, `test_config_security.sh`, `test_config_order.sh`, `test_config_schema.sh`, `test_config_location.sh`
+- Script-specific tests: `test_analyze_logs.sh`, `test_check_config.sh`, `test_check_utilities.sh`, `test_helper_functions.sh`, `test_install.sh`, `test_uninstall.sh`, `test_vpn_monitor.sh`, `test_prepare_install_package.sh`, `test_vpn_keepalive.sh`
+- Configuration tests (split files): `test_config_loading.sh`, `test_config_validation.sh`, `test_config_large_values.sh`, `test_config_overrides.sh`, `test_config_security.sh`, `test_config_order.sh`, `test_config_location.sh`
 - Detection tests (split files): `test_detection_status.sh`, `test_detection_fallback.sh`, `test_detection_network_partition.sh`, `test_detection_rekey.sh`, `test_detection_failure_type.sh`, `test_detection_idle.sh`, `test_detection_xfrm_edge_cases.sh`, `test_detection_ping_multiple.sh`, `test_multiple_peer_edge_cases.sh`
 - Recovery tests (split files): `test_recovery_tier1.sh`, `test_recovery_tier2.sh`, `test_recovery_tier3.sh`, `test_recovery_rate_limiting.sh`, `test_recovery_network_partition.sh`, `test_recovery_partial_failures.sh`
 - Integration tests: `test_integration_e2e_recovery.sh`, `test_integration_location.sh`
 - Other tests: `test_state_concurrent_updates.sh`, `test_state_location.sh`, `test_rapid_state_changes.sh`, `test_resources.sh`
 
-**Total**: ~605 fast tests
+**Total**: ~1490 fast tests (approximate; see `filter_test_files()` in `tests/run_tests.sh`)
 
 ### Run All Tests (Including Slow Tests)
 
@@ -1818,19 +1819,18 @@ To include slow tests (integration and high-risk tests):
 RUN_SLOW_TESTS=1 ./tests/run_tests.sh
 ```
 
-Slow tests include:
+Slow tests include (same fixed list as `filter_test_files()` in `tests/run_tests.sh`):
 - `test_integration.sh` - Integration tests for full monitoring flow (18 tests)
-- `test_config.sh` - Main configuration tests (55 tests)
+- `test_config.sh` - Main configuration tests (52 tests)
 - `test_detection.sh` - Main detection tests (51 tests)
-- `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests (39 tests)
-- `test_lockfile.sh` - Lockfile management tests (18 tests)
-- `test_state.sh` - State file management tests (27 tests)
-- `test_logging.sh` - Logging failure scenario tests (8 tests)
-- `test_connection.sh` - Connection name discovery and caching tests (8 tests)
-- `test_errors.sh` - Error handling during critical operations tests (3 tests)
-- `test_main.sh` - Main execution edge cases tests (28 tests)
+- `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests (50 tests)
+- `test_lockfile.sh` - Lockfile management tests (48 tests)
+- `test_state.sh` - State file management tests (48 tests)
+- `test_main.sh` - Main execution edge cases tests (37 tests)
 
-**Total**: ~925 slow tests
+High-risk but fast (included in default runs): `test_logging.sh` (8), `test_connection.sh` (8), `test_errors.sh` (15).
+
+**Total (slow file set)**: ~304 tests
 
 ### Run with Coverage
 
@@ -2115,30 +2115,31 @@ bats --tap tests/test_*.sh
 ### Fast Tests (run by default)
 
 Fast tests include all test files except the slow test files listed below. This includes:
-- Script-specific tests: `test_analyze_logs.sh`, `test_check_config.sh`, `test_check_utilities.sh`, `test_helper_functions.sh`, `test_install.sh`, `test_uninstall.sh`, `test_vpn_monitor.sh`, `test_prepare_install_package.sh`, `test_vpn_keepalive.sh`, `test_migration.sh`
-- Configuration tests (split files): `test_config_loading.sh`, `test_config_validation.sh`, `test_config_large_values.sh`, `test_config_overrides.sh`, `test_config_security.sh`, `test_config_order.sh`, `test_config_schema.sh`, `test_config_location.sh`
+- Script-specific tests: `test_analyze_logs.sh`, `test_check_config.sh`, `test_check_utilities.sh`, `test_helper_functions.sh`, `test_install.sh`, `test_uninstall.sh`, `test_vpn_monitor.sh`, `test_prepare_install_package.sh`, `test_vpn_keepalive.sh`
+- Configuration tests (split files): `test_config_loading.sh`, `test_config_validation.sh`, `test_config_large_values.sh`, `test_config_overrides.sh`, `test_config_security.sh`, `test_config_order.sh`, `test_config_location.sh`
 - Detection tests (split files): `test_detection_status.sh`, `test_detection_fallback.sh`, `test_detection_network_partition.sh`, `test_detection_rekey.sh`, `test_detection_failure_type.sh`, `test_detection_idle.sh`, `test_detection_xfrm_edge_cases.sh`, `test_detection_ping_multiple.sh`, `test_multiple_peer_edge_cases.sh`
 - Recovery tests (split files): `test_recovery_tier1.sh`, `test_recovery_tier2.sh`, `test_recovery_tier3.sh`, `test_recovery_rate_limiting.sh`, `test_recovery_network_partition.sh`, `test_recovery_partial_failures.sh`
 - Integration tests: `test_integration_e2e_recovery.sh`, `test_integration_location.sh`
 - Other tests: `test_state_concurrent_updates.sh`, `test_state_location.sh`, `test_rapid_state_changes.sh`, `test_resources.sh`
 
-**Total**: ~605 fast tests
+**Total**: ~1490 fast tests (approximate; see `filter_test_files()` in `tests/run_tests.sh`)
 
 ### Slow Tests (excluded by default)
 
-Slow tests are high-risk tests and integration tests that take longer to run:
+Slow tests are long-running monolith integration/high-risk files (same fixed list as `filter_test_files()` in `tests/run_tests.sh`):
 - `test_integration.sh` - Integration tests for full monitoring flow (18 tests)
-- `test_config.sh` - Main configuration tests (55 tests)
+- `test_config.sh` - Main configuration tests (52 tests)
 - `test_detection.sh` - Main detection tests (51 tests)
-- `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests (39 tests)
-- `test_lockfile.sh` - Lockfile management tests (18 tests)
-- `test_state.sh` - State file management tests (27 tests)
-- `test_logging.sh` - Logging failure scenario tests (8 tests)
-- `test_connection.sh` - Connection name discovery and caching tests (8 tests)
-- `test_errors.sh` - Error handling during critical operations tests (3 tests)
-- `test_main.sh` - Main execution edge cases tests (28 tests)
+- `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests (50 tests)
+- `test_lockfile.sh` - Lockfile management tests (48 tests)
+- `test_state.sh` - State file management tests (48 tests)
+- `test_main.sh` - Main execution edge cases tests (37 tests)
 
-**Total Test Count**: ~1530 tests across 77 test files (~605 fast, ~925 slow)
+High-risk but fast (default fast set): `test_logging.sh`, `test_connection.sh`, `test_errors.sh`.
+
+**Total (slow file set)**: ~304 tests
+
+**Total Test Count**: ~1795 tests across 90 test files (~1490 fast by default, ~304 in the slow file set)
 
 **Note**: Slow tests are automatically included in CI/CD via the `RUN_SLOW_TESTS=1` environment variable (see `.github/workflows/tests.yml`).
 

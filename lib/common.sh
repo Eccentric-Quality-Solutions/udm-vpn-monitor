@@ -3,30 +3,201 @@
 # Common functions for UDM VPN Monitor
 # Shared logging and utility functions for installation/uninstallation scripts and main monitor
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 # This module provides shared utility functions used throughout the codebase to reduce duplication:
-# - File operations: file_exists_and_readable(), ensure_file_exists(), atomic_write_file(), read_counter_file()
+# - File operations: file_exists_and_readable(), ensure_file_exists(), atomic_write_file(), read_counter_file(), read_unix_timestamp_from_file(), atomic_write_state_file_or_warn(), increment_counter_file()
+# - Periodic summary helpers: summary_interval_is_due()
 # - Directory operations: directory_exists(), directory_writable()
 # - Timestamp operations: get_unix_timestamp(), validate_timestamp(), safe_timestamp_subtract(), safe_timestamp_add(), safe_timestamp_diff(), calculate_duration(), start_timer(), stop_timer()
 # - String escaping: escape_sed_replacement(), escape_sed_regex()
 # - String sanitization: sanitize_location_name()
 # - String trimming: trim()
-# - Validation: validate_spi_format()
+# - Validation: is_non_negative_integer(), is_affirmative_reply(), is_config_comment_line(),
+#   config_value_needs_quoting(), is_positive_integer(), is_binary_flag(), validate_spi_format(),
+#   extract_spi_from_xfrm_line(), parse_script_version_line(), extract_script_version(),
+#   extract_file_version_comment()
+# - XFRM grep patterns: build_xfrm_forward_dst_grep_pattern(), build_xfrm_reverse_src_grep_pattern()
 # - Config file operations: update_config_value()
 # - Logging: log_info(), log_warn(), log_error()
 # - System checks: check_root()
 # - Path resolution: resolve_lib_dir()
 #
 # All modules should use these shared functions instead of duplicating logic.
-# See ARCHITECTURAL_REVIEW.md section 8.3 for code duplication reduction guidelines.
-#
 
 # Colors for output (only set if not already defined to allow re-sourcing)
 [[ -z "${RED:-}" ]] && readonly RED='\033[0;31m'
 [[ -z "${GREEN:-}" ]] && readonly GREEN='\033[0;32m'
 [[ -z "${YELLOW:-}" ]] && readonly YELLOW='\033[1;33m'
+[[ -z "${BLUE:-}" ]] && readonly BLUE='\033[0;34m'
 [[ -z "${NC:-}" ]] && readonly NC='\033[0m' # No Color
+
+# Regex constants for shared predicates (lib/constants.sh)
+if [[ -z "${REGEX_NON_NEGATIVE_INTEGER:-}" ]]; then
+	# shellcheck source=constants.sh
+	source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/constants.sh"
+fi
+
+# Test whether a string is a non-negative integer (ASCII digits only, including "0")
+#
+# Arguments:
+#   $1: Value to test
+#
+# Returns:
+#   0: Value matches REGEX_NON_NEGATIVE_INTEGER
+#   1: Value is empty or contains non-digits
+is_non_negative_integer() {
+	[[ "${1-}" =~ ${REGEX_NON_NEGATIVE_INTEGER} ]]
+}
+
+# Grep for lines that contain only a non-negative integer
+#
+# Wrapper around grep -E using REGEX_NON_NEGATIVE_INTEGER (same rule as is_non_negative_integer).
+#
+# Arguments:
+#   Passed through to grep (e.g. -q, file path, or read stdin from a pipe)
+#
+# Returns:
+#   grep exit status
+#
+# Note:
+#   Cannot be used as the command to run_with_timeout() — timeout(1) execs a binary and
+#   cannot invoke bash functions. Use grep -qE "${REGEX_NON_NEGATIVE_INTEGER}" with
+#   run_with_timeout, or call this wrapper directly for unpiped local reads.
+grep_non_negative_integer_lines() {
+	grep -E "${REGEX_NON_NEGATIVE_INTEGER}" "$@"
+}
+
+# Test whether a prompt reply is affirmative — the full word "yes"
+# (case-insensitive: yes, Yes, YES). A bare "y" is intentionally NOT accepted.
+#
+# Arguments:
+#   $1: Reply string
+#
+# Returns:
+#   0: Affirmative reply
+#   1: Not affirmative (including empty)
+is_affirmative_reply() {
+	[[ "${1-}" =~ ${REGEX_AFFIRMATIVE_REPLY} ]]
+}
+
+# Test whether a line is a shell/config comment (optional leading whitespace, then #)
+#
+# Unifies bare `^#` and `^[[:space:]]*#` checks. Does not treat `# bats test_tags=`
+# differently from other comments when the goal is to skip comment lines in parsers.
+#
+# Arguments:
+#   $1: Line to test
+#
+# Returns:
+#   0: Comment line
+#   1: Not a comment line
+is_config_comment_line() {
+	[[ "${1-}" =~ ^[[:space:]]*# ]]
+}
+
+# Test whether a config default value should be displayed with quotes
+#
+# Arguments:
+#   $1: Value string
+#
+# Returns:
+#   0: Value contains whitespace or single/double quotes
+#   1: Value is safe unquoted
+config_value_needs_quoting() {
+	local value="${1-}"
+	[[ "$value" =~ [[:space:]] || "$value" =~ [\"\'] ]]
+}
+
+# Test whether a string is a positive integer (1, 2, 10, …; excludes 0)
+#
+# Arguments:
+#   $1: String to test
+#
+# Returns:
+#   0: Positive integer
+#   1: Otherwise
+is_positive_integer() {
+	[[ "${1-}" =~ ^[1-9][0-9]*$ ]]
+}
+
+# Test whether a string is a binary flag (0 or 1)
+#
+# Arguments:
+#   $1: String to test
+#
+# Returns:
+#   0: Exactly "0" or "1"
+#   1: Otherwise
+is_binary_flag() {
+	[[ "${1-}" =~ ^[01]$ ]]
+}
+
+# Parse SCRIPT_VERSION=… from one assignment line
+#
+# Arguments:
+#   $1: Line containing SCRIPT_VERSION assignment
+#
+# Returns:
+#   0: Version extracted
+#   1: Line empty or not a SCRIPT_VERSION assignment
+#
+# Output:
+#   Prints version string to stdout
+parse_script_version_line() {
+	local line="$1"
+	local version=""
+
+	[[ -n "$line" ]] || return 1
+	if [[ "$line" =~ ^SCRIPT_VERSION= ]]; then
+		version=$(echo "$line" | sed -E 's/^SCRIPT_VERSION=["'\'']?([^"'\'' ]+).*/\1/' | tr -d ' ')
+	fi
+	[[ -n "$version" ]] || return 1
+	printf '%s' "$version"
+	return 0
+}
+
+# Extract SCRIPT_VERSION from a script file
+#
+# Arguments:
+#   $1: Path to file
+#
+# Returns:
+#   0: Version found
+#   1: File missing or no SCRIPT_VERSION line
+#
+# Output:
+#   Prints version to stdout
+extract_script_version() {
+	local file="$1"
+	local line
+
+	[[ -f "$file" ]] || return 1
+	line=$(grep -E '^SCRIPT_VERSION=' "$file" 2>/dev/null | head -1) || return 1
+	parse_script_version_line "$line"
+}
+
+# Extract # Version: comment from a file
+#
+# Arguments:
+#   $1: Path to file
+#
+# Returns:
+#   0: Version found
+#   1: File missing or no version comment
+#
+# Output:
+#   Prints version to stdout
+extract_file_version_comment() {
+	local file="$1"
+	local version
+
+	[[ -f "$file" ]] || return 1
+	version=$(grep -E '^# Version:' "$file" 2>/dev/null | head -1 | sed -E 's/^# Version:[[:space:]]*//' | tr -d ' ')
+	[[ -n "$version" ]] || return 1
+	printf '%s' "$version"
+	return 0
+}
 
 # Log an informational message
 #
@@ -36,18 +207,8 @@
 # Arguments:
 #   $@: Message text (all arguments are concatenated with spaces)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints colored message to stdout: "[INFO] <message>"
-#
-# Examples:
-#   log_info "Installation started"
-#   log_info "Processing file:" "$filename"
-#
-# Note:
-#   Requires RED, GREEN, YELLOW, NC color variables to be defined
 log_info() {
 	echo -e "${GREEN}[INFO]${NC} $*"
 }
@@ -60,18 +221,8 @@ log_info() {
 # Arguments:
 #   $@: Message text (all arguments are concatenated with spaces)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints colored message to stdout: "[WARN] <message>"
-#
-# Examples:
-#   log_warn "Config file not found, using defaults"
-#   log_warn "Cron job already exists, skipping"
-#
-# Note:
-#   Requires YELLOW and NC color variables to be defined
 log_warn() {
 	echo -e "${YELLOW}[WARN]${NC} $*"
 }
@@ -84,18 +235,8 @@ log_warn() {
 # Arguments:
 #   $@: Message text (all arguments are concatenated with spaces)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints colored message to stdout: "[ERROR] <message>"
-#
-# Examples:
-#   log_error "Cannot create directory:" "$dir"
-#   log_error "Script must be run as root"
-#
-# Note:
-#   Requires RED and NC color variables to be defined
 log_error() {
 	echo -e "${RED}[ERROR]${NC} $*"
 }
@@ -109,16 +250,8 @@ log_error() {
 # Arguments:
 #   $@: Debug message text (all arguments are concatenated with spaces)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints to stderr if DEBUG=1: "[timestamp] [DEBUG] SYSTEM: <message>"
-#
-# Examples:
-#   debug_log "Starting main() function, PID: $$"
-#   debug_log "After log_message call"
-#   debug_log "Validating EXTERNAL_PEER_IPS (value: '${EXTERNAL_PEER_IPS}')"
 #
 # Note:
 #   Only outputs if DEBUG environment variable is set to 1
@@ -138,18 +271,12 @@ debug_log() {
 # Required for installing to /data/ and modifying crontab.
 # Exits script with error code 1 if not running as root.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Running as root (continues execution)
 #   1: Not running as root (exits script with error)
 #
 # Side effects:
 #   Exits script with code 1 if not running as root
-#
-# Examples:
-#   check_root  # Will exit if not root
 #
 # Note:
 #   Uses $EUID to check effective user ID
@@ -174,11 +301,6 @@ check_root() {
 # Returns:
 #   0: File exists and is readable
 #   1: File does not exist or is not readable
-#
-# Examples:
-#   if file_exists_and_readable "$config_file"; then
-#       safe_parse_config_file "$config_file"  # Use safe parser, not source
-#   fi
 #
 # Note:
 #   Uses timeout wrapper (if available) to prevent hangs on unreadable files.
@@ -223,18 +345,6 @@ file_exists_and_readable() {
 # Output:
 #   Captures and returns stdout/stderr of the command (for use in command substitution)
 #
-# Examples:
-#   # Simple command
-#   if run_with_timeout 1 grep -qE '^[0-9]+$' "$file"; then
-#       echo "File contains only digits"
-#   fi
-#
-#   # Command with pipes (wrap in sh -c)
-#   result=$(run_with_timeout 1 sh -c "grep -E '^[0-9]+$' \"$file\" | sort -n | tail -n 1")
-#
-#   # Capture output
-#   output=$(run_with_timeout 1 cat "$file")
-#
 # Note:
 #   For commands with pipes or complex redirections, wrap in sh -c.
 #   Timeout exit code is 124 if command times out.
@@ -272,10 +382,6 @@ run_with_timeout() {
 #
 # Output:
 #   Captures and returns stdout/stderr of the command (for use in command substitution)
-#
-# Examples:
-#   # Find command with kill-after
-#   run_with_timeout_kill_after 5 1 find "$dir" -name "*.txt" -print0 >"$output_file" 2>/dev/null || true
 #
 # Note:
 #   For commands with pipes or complex redirections, wrap in sh -c.
@@ -316,14 +422,6 @@ run_with_timeout_kill_after() {
 # Side effects:
 #   Creates parent directories and file with default content if they don't exist
 #
-# Examples:
-#   ensure_file_exists "$counter_file" "0"
-#   ensure_file_exists "$log_file"
-#   # Callers should handle errors:
-#   if ! ensure_file_exists "$file" "0"; then
-#       handle_error "WARNING" "Failed to create file: $file" 0
-#   fi
-#
 # Note:
 #   Returns error code on failure - callers should handle errors appropriately.
 #   Some callers may want to log and continue, others may want to die().
@@ -354,20 +452,8 @@ ensure_file_exists() {
 # This provides a consistent way to get timestamps throughout the codebase,
 # replacing direct calls to 'date +%s'.
 #
-# Arguments:
-#   None
-#
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints Unix timestamp (integer) to stdout
-#
-# Examples:
-#   timestamp=$(get_unix_timestamp)
-#   if [[ $timestamp -gt $last_check ]]; then
-#       # do something
-#   fi
 #
 # Note:
 #   Uses 'date +%s' command internally
@@ -391,11 +477,6 @@ get_unix_timestamp() {
 #   0: Timestamp is valid
 #   1: Timestamp is invalid (negative, too large, or not a number)
 #
-# Examples:
-#   if validate_timestamp "$timestamp"; then
-#       # use timestamp safely
-#   fi
-#
 # Note:
 #   Upper bound is set to year 2100 (4102444800) to allow reasonable future dates
 #   while preventing arithmetic overflow issues
@@ -403,7 +484,7 @@ validate_timestamp() {
 	local timestamp="$1"
 
 	# Check if timestamp is a valid integer
-	if [[ ! "$timestamp" =~ ^[0-9]+$ ]]; then
+	if ! is_non_negative_integer "$timestamp"; then
 		return 1
 	fi
 
@@ -435,10 +516,6 @@ validate_timestamp() {
 # Output:
 #   Prints the result timestamp to stdout if successful
 #
-# Examples:
-#   result=$(safe_timestamp_subtract "$now" "$SECONDS_PER_HOUR")
-#   one_day_ago=$(safe_timestamp_subtract "$timestamp" "$SECONDS_PER_DAY" 2>/dev/null || echo "0")
-#
 # Note:
 #   If subtraction would result in negative value, returns error code 3
 #   Caller should handle this case appropriately (e.g., use 0 or current time)
@@ -452,8 +529,7 @@ safe_timestamp_subtract() {
 	fi
 
 	# Validate seconds_to_subtract is a non-negative integer
-	# Note: Negative check is redundant since ^[0-9]+ won't match negatives
-	if [[ ! "$seconds_to_subtract" =~ ^[0-9]+$ ]]; then
+	if ! is_non_negative_integer "$seconds_to_subtract"; then
 		return 2
 	fi
 
@@ -493,12 +569,6 @@ safe_timestamp_subtract() {
 # Output:
 #   Prints the result timestamp to stdout if successful
 #
-# Examples:
-#   future_time=$(safe_timestamp_add "$now" "$SECONDS_PER_HOUR")
-#   if result=$(safe_timestamp_add "$timestamp" 3600); then
-#       future_timestamp=$result
-#   fi
-#
 # Note:
 #   If addition would result in value exceeding maximum timestamp, returns error code 3
 #   Caller should handle this case appropriately
@@ -512,7 +582,7 @@ safe_timestamp_add() {
 	fi
 
 	# Validate seconds_to_add is a non-negative integer
-	if [[ ! "$seconds_to_add" =~ ^[0-9]+$ ]]; then
+	if ! is_non_negative_integer "$seconds_to_add"; then
 		return 2
 	fi
 
@@ -546,10 +616,6 @@ safe_timestamp_add() {
 # Output:
 #   Prints the difference (timestamp1 - timestamp2) to stdout if successful
 #   Result may be negative if timestamp2 > timestamp1
-#
-# Examples:
-#   elapsed=$(safe_timestamp_diff "$end_time" "$start_time")
-#   remaining=$(safe_timestamp_diff "$cooldown_until" "$now")
 #
 # Note:
 #   Returns the raw difference, which may be negative
@@ -586,15 +652,8 @@ safe_timestamp_diff() {
 #   $1: Start timestamp (required)
 #   $2: End timestamp (optional, defaults to current time)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints duration in seconds (non-negative integer) to stdout
-#
-# Examples:
-#   duration=$(calculate_duration "$start_time")
-#   duration=$(calculate_duration "$start_time" "$end_time")
 #
 # Note:
 #   Requires get_unix_timestamp() and safe_timestamp_diff() to be available
@@ -617,16 +676,8 @@ calculate_duration() {
 # to measure command execution duration. Handles errors gracefully by
 # returning "0" if timestamp retrieval fails.
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints timer identifier (Unix timestamp) to stdout, or "0" if measurement failed
-#
-# Example:
-#   timer=$(start_timer)
-#   # ... execute command ...
-#   duration=$(stop_timer "$timer")
 #
 # Note:
 #   Requires get_unix_timestamp() to be available
@@ -644,16 +695,8 @@ start_timer() {
 # Arguments:
 #   $1: Timer identifier from start_timer() (Unix timestamp)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints duration in seconds to stdout, or "0" if measurement failed
-#
-# Example:
-#   timer=$(start_timer)
-#   # ... execute command ...
-#   duration=$(stop_timer "$timer")
 #
 # Note:
 #   Requires get_unix_timestamp() and calculate_duration() to be available
@@ -683,11 +726,6 @@ stop_timer() {
 #   0: Directory exists
 #   1: Directory does not exist
 #
-# Examples:
-#   if directory_exists "$STATE_DIR"; then
-#       # process directory
-#   fi
-#
 # Note:
 #   Uses [[ -d "$1" ]] test internally
 directory_exists() {
@@ -706,11 +744,6 @@ directory_exists() {
 # Returns:
 #   0: Directory exists and is writable
 #   1: Directory does not exist or is not writable
-#
-# Examples:
-#   if directory_writable "$STATE_DIR"; then
-#       # write to directory
-#   fi
 #
 # Note:
 #   Uses [[ -d "$1" ]] && [[ -w "$1" ]] test internally
@@ -734,13 +767,6 @@ directory_writable() {
 #
 # Side effects:
 #   Creates directory with mkdir -p if it doesn't exist
-#
-# Examples:
-#   if try_ensure_directory_exists "$log_dir"; then
-#       # directory exists or was created
-#   else
-#       # handle error without exiting
-#   fi
 #
 # Note:
 #   Returns error code on failure - callers should handle errors appropriately.
@@ -774,11 +800,6 @@ try_ensure_directory_exists() {
 # Side effects:
 #   Creates temporary file ${file}.tmp, then renames it to target file
 #   Removes temporary file on success
-#
-# Examples:
-#   if atomic_write_file "$state_file" "$value"; then
-#       echo "State updated successfully"
-#   fi
 #
 # Note:
 #   Uses pattern: echo "$content" >"${file}.tmp" && mv "${file}.tmp" "$file"
@@ -830,13 +851,6 @@ atomic_write_file() {
 # Output:
 #   Prints counter value (0 if file doesn't exist, is unreadable, or corrupted)
 #
-# Side effects:
-#   None
-#
-# Examples:
-#   local count=$(read_counter_file "$counter_file")
-#   local dns_success=$(read_counter_file "$dns_success_file")
-#
 # Note:
 #   Handles file corruption by returning 0
 #   Uses file_exists_and_readable() to prevent hangs on unreadable files
@@ -852,9 +866,121 @@ read_counter_file() {
 	fi
 
 	# Validate value is numeric (handle corruption)
-	[[ "$value" =~ ^[0-9]+$ ]] || value=0
+	is_non_negative_integer "$value" || value=0
 
 	echo "$value"
+}
+
+# Read a Unix timestamp (seconds) stored as digits in a state file
+#
+# Same semantics as read_counter_file(); used at summary call sites where the value
+# is a last-summary timestamp rather than an event counter.
+#
+# Arguments:
+#   $1: State file path
+#
+# Output:
+#   Prints timestamp (non-negative integer), or 0 if missing/unreadable/non-numeric
+#
+# Returns:
+#   0: Always
+read_unix_timestamp_from_file() {
+	read_counter_file "$1"
+}
+
+# Whether a periodic summary interval has elapsed since the last run
+#
+# A summary is due when no prior timestamp was recorded (last_time is 0) or when
+# at least interval_seconds have passed since last_time relative to current_time.
+#
+# Arguments:
+#   $1: current_time (Unix seconds)
+#   $2: last_time (Unix seconds from state; 0 means uninitialized)
+#   $3: interval_seconds (positive)
+#
+# Returns:
+#   0: Interval elapsed or last_time uninitialized (caller should emit summary)
+#   1: Not yet time
+summary_interval_is_due() {
+	local current_time="$1"
+	local last_time="$2"
+	local interval_seconds="$3"
+	local elapsed=$((current_time - last_time))
+
+	if [[ $last_time -eq 0 ]] || [[ $elapsed -ge $interval_seconds ]]; then
+		return 0
+	fi
+	return 1
+}
+
+# Atomic write to a state file; log standard read-only STATE_DIR warning on failure
+#
+# Arguments:
+#   $1: Target file path
+#   $2: Content to write
+#
+# Returns:
+#   0: Written successfully
+#   1: Write failed after logging (or stderr fallback if log_message unavailable)
+#
+# Side effects:
+#   May log WARNING via log_message()
+atomic_write_state_file_or_warn() {
+	local file="$1"
+	local content="$2"
+
+	if atomic_write_file "$file" "$content"; then
+		return 0
+	fi
+
+	local warn_msg="State write failed (STATE_DIR may be read-only): $file"
+	if type log_message >/dev/null 2>&1; then
+		log_message "WARNING" "SYSTEM" "$warn_msg"
+	else
+		echo "Warning: $warn_msg" >&2
+	fi
+	return 1
+}
+
+# Increment a numeric counter file atomically
+#
+# Ensures the file exists, reads the current value via read_counter_file(), increments,
+# and writes with atomic_write_file(). Used for non-fatal statistics counters
+# (network partition checks, resource monitoring, etc.).
+#
+# Arguments:
+#   $1: Counter file path to increment
+#
+# Returns:
+#   0: Always (increment/write failures are non-fatal; may log a warning)
+#
+# Side effects:
+#   - Creates counter file with content "0" if missing (via ensure_file_exists)
+#   - Writes incremented value via atomic_write_file
+#
+# Note:
+#   Uses log_message "WARNING" when available; otherwise echoes to stderr.
+#   Uses atomic writes per ADR-0012 for state file integrity.
+increment_counter_file() {
+	local counter_file="$1"
+
+	ensure_file_exists "$counter_file" "0" 2>/dev/null || return 0
+
+	local current_count
+	current_count=$(read_counter_file "$counter_file")
+
+	current_count=$((current_count + 1))
+
+	if ! atomic_write_file "$counter_file" "$current_count"; then
+		local warn_msg="State write failed (STATE_DIR may be read-only): $counter_file"
+		if type log_message >/dev/null 2>&1; then
+			log_message "WARNING" "SYSTEM" "$warn_msg"
+		else
+			echo "Warning: $warn_msg" >&2
+		fi
+	fi
+
+	return 0
 }
 
 # Escape string for sed replacement
@@ -867,19 +993,8 @@ read_counter_file() {
 #   $1: Value to escape
 #   $2: Optional delimiter character used in sed command (default: |)
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints escaped string to stdout
-#
-# Examples:
-#   escaped=$(escape_sed_replacement "$peer_ips")
-#   sed -i "s|^EXTERNAL_PEER_IPS=.*|EXTERNAL_PEER_IPS=\"${escaped}\"|" "$config_file"
-#
-#   # With custom delimiter
-#   escaped=$(escape_sed_replacement "$value" "/")
-#   sed -i "s/^KEY=.*/KEY=\"${escaped}\"/" "$file"
 #
 # Note:
 #   Escapes: \ (backslash), & (matched text), and delimiter character
@@ -905,15 +1020,8 @@ escape_sed_replacement() {
 # Arguments:
 #   $1: Value to escape
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints escaped string to stdout
-#
-# Examples:
-#   escaped=$(escape_sed_regex "$config_file")
-#   sed -i "s|^CONFIG_FILE=.*|CONFIG_FILE=\"${escaped}\"|" "$file"
 #
 # Note:
 #   Escapes regex special characters: [ \ . * ^ $ ( ) + ? { |
@@ -931,15 +1039,8 @@ escape_sed_regex() {
 # Arguments:
 #   $1: Location name to sanitize
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints sanitized location name to stdout
-#
-# Examples:
-#   sanitized=$(sanitize_location_name "NYC-Office")
-#   # Returns: "NYC_Office"
 #
 # Note:
 #   - Replaces invalid chars (non-alphanumeric, non-underscore) with underscore
@@ -986,15 +1087,6 @@ sanitize_location_name() {
 #   0: Valid SPI format (hex or decimal)
 #   1: Invalid SPI format (empty, malformed, or contains invalid characters)
 #
-# Examples:
-#   if validate_spi_format "$spi"; then
-#       echo "SPI is valid"
-#   fi
-#
-#   if ! validate_spi_format "$current_spi"; then
-#       return 1
-#   fi
-#
 # Note:
 #   - Accepts hex format: 0x[0-9a-fA-F]+ (e.g., "0x12345678", "0xABC")
 #   - Accepts decimal format: [0-9]+ (e.g., "305419896", "123")
@@ -1005,6 +1097,69 @@ validate_spi_format() {
 	[[ "$spi" =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]]
 }
 
+# Extract SPI token from a single xfrm state/policy line
+#
+# Matches common kernel output formats: "proto esp spi 0x…", inline "… spi 0x…",
+# or a standalone "spi 0x…" line. Validates with validate_spi_format().
+#
+# Arguments:
+#   $1: One line of xfrm output
+#
+# Returns:
+#   0: Valid SPI extracted
+#   1: No SPI found or format invalid
+#
+# Output:
+#   Prints SPI value (hex or decimal as in the line) to stdout
+extract_spi_from_xfrm_line() {
+	local line="$1"
+	local spi=""
+
+	if [[ "$line" =~ ^[[:space:]]*proto[[:space:]]+[a-zA-Z0-9]+[[:space:]]+spi[[:space:]]+(0x[0-9a-fA-F]+|[0-9]+) ]]; then
+		spi="${BASH_REMATCH[1]}"
+	elif [[ "$line" =~ [[:space:]]+spi[[:space:]]+(0x[0-9a-fA-F]+|[0-9]+) ]]; then
+		spi="${BASH_REMATCH[1]}"
+	elif [[ "$line" =~ ^[[:space:]]*spi[[:space:]]+(0x[0-9a-fA-F]+|[0-9]+) ]]; then
+		spi="${BASH_REMATCH[1]}"
+	else
+		spi=$(echo "$line" | sed -n 's/.*[[:space:]]spi[[:space:]]*\(0x[0-9a-fA-F]\+\|[0-9]\+\)[[:space:]].*/\1/p' 2>/dev/null || echo "")
+	fi
+
+	if [[ -z "$spi" ]] || ! validate_spi_format "$spi"; then
+		return 1
+	fi
+	printf '%s' "$spi"
+	return 0
+}
+
+# Build grep -E pattern for forward xfrm SA/policy header (dst matches peer IP)
+#
+# Arguments:
+#   $1: Peer IP address (escaped internally)
+#
+# Output:
+#   Prints extended-regex pattern to stdout
+build_xfrm_forward_dst_grep_pattern() {
+	local peer_ip="$1"
+	local peer_ip_regex
+	peer_ip_regex=$(escape_sed_regex "$peer_ip")
+	printf '^[[:space:]]*src[[:space:]]+[^[:space:]]+[[:space:]]+dst[[:space:]]+%s([[:space:]]|$)' "$peer_ip_regex"
+}
+
+# Build grep -E pattern for reverse xfrm SA header (src matches peer IP)
+#
+# Arguments:
+#   $1: Peer IP address (escaped internally)
+#
+# Output:
+#   Prints extended-regex pattern to stdout
+build_xfrm_reverse_src_grep_pattern() {
+	local peer_ip="$1"
+	local peer_ip_regex
+	peer_ip_regex=$(escape_sed_regex "$peer_ip")
+	printf '^[[:space:]]*src[[:space:]]+%s([[:space:]]|$)' "$peer_ip_regex"
+}
+
 # Trim leading and trailing whitespace from a string
 #
 # Removes all leading and trailing whitespace characters (spaces, tabs, newlines)
@@ -1013,20 +1168,8 @@ validate_spi_format() {
 # Arguments:
 #   $1: String to trim
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints trimmed string to stdout
-#
-# Examples:
-#   trimmed=$(trim "  hello world  ")
-#   # Returns: "hello world"
-#
-#   value=$(trim "$input_value")
-#   if [[ -z "$value" ]]; then
-#       echo "Empty after trimming"
-#   fi
 #
 # Note:
 #   - Uses bash parameter expansion for performance (faster than sed)
@@ -1066,11 +1209,6 @@ trim() {
 # Returns:
 #   0: Success
 #   1: Failed to update config file (file doesn't exist, unreadable, or write failed)
-#
-# Examples:
-#   update_config_value "$config_file" "LOCAL_UDM_IP" "$local_udm_ip"
-#   update_config_value "$config_file" "EXTERNAL_PEER_IPS" "$peer_ips"
-#   update_config_value "$config_file" "LOCAL_UDM_IP" "$ip" "^ENABLE_PING_CHECK="
 #
 # Note:
 #   Uses escape_sed_regex() to safely escape variable names for regex matching
@@ -1144,10 +1282,6 @@ update_config_value() {
 # Side effects:
 #   Sets global variable via declare -g + printf -v
 #
-# Examples:
-#   safe_set_variable "PING_COUNT" "5"
-#   safe_set_variable "$var_name" "$var_value"
-#
 # Note:
 #   This function is used throughout config.sh to safely set configuration
 #   variables without risk of code injection. It replaces the repeated pattern
@@ -1182,14 +1316,6 @@ safe_set_variable() {
 # Returns:
 #   0: Command is available (found in PATH or executable)
 #   1: Command is not available
-#
-# Examples:
-#   if ! check_command_available "ip"; then
-#       return 1
-#   fi
-#   if check_command_available "ping6"; then
-#       ping_cmd="ping6"
-#   fi
 #
 # Note:
 #   Uses command -v to check command availability (POSIX compliant)
@@ -1266,18 +1392,8 @@ check_command_available() {
 # Arguments:
 #   $1: Command name to find (e.g., "ip", "ipsec", "ping")
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints full path to stdout if found, or command name if not found
-#
-# Examples:
-#   ip_path=$(get_command_path "ip")
-#   # Returns: "/usr/sbin/ip" or "ip" if not found
-#
-#   ipsec_cmd=$(get_command_path "ipsec")
-#   "$ipsec_cmd" reload
 #
 # Note:
 #   Since this script always runs in cron/systemd with restricted PATH,
@@ -1327,18 +1443,8 @@ get_command_path() {
 # This function consolidates the common pattern of resolving the IP command
 # path used throughout the codebase, especially in recovery and detection code.
 #
-# Arguments:
-#   None
-#
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints command path to stdout (full path or "ip" as fallback)
-#
-# Examples:
-#   ip_cmd=$(get_ip_command_path)
-#   "$ip_cmd" xfrm state delete ...
 #
 # Note:
 #   Uses _RECOVERY_IP_PATH if available (set by recovery orchestration for
@@ -1366,7 +1472,7 @@ get_ip_command_path() {
 #
 # Arguments:
 #   $1: Command name to check
-#   $2: Optional context message for the warning (e.g., "Cannot add route", "Ping check enabled")
+#   $2: Optional context message for the warning (e.g., "Cannot add ping source on default LAN", "Ping check enabled")
 #
 # Returns:
 #   0: Command is available (found in PATH)
@@ -1376,14 +1482,6 @@ get_ip_command_path() {
 #   - Logs a warning message via handle_error() if command is not available
 #   - Warning message format: "<context> but <command> command not available"
 #     or "<command> command not available" if no context provided
-#
-# Examples:
-#   if ! check_command_or_warn "ip" "Cannot add route"; then
-#       return 1
-#   fi
-#   if ! check_command_or_warn "ping"; then
-#       return 1
-#   fi
 #
 # Note:
 #   Requires handle_error() function to be available (from logging.sh)
@@ -1428,12 +1526,6 @@ check_command_or_warn() {
 # Returns:
 #   Prints formatted IP string to stdout: "($internal_peer_ip, $external_peer_ip)" or "($external_peer_ip)"
 #
-# Examples:
-#   ip_display=$(format_peer_ip_display "203.0.113.1" "192.168.1.1")
-#   # Output: "(192.168.1.1, 203.0.113.1)"
-#   ip_display=$(format_peer_ip_display "203.0.113.1" "")
-#   # Output: "(203.0.113.1)"
-#
 # Note:
 #   This function is used throughout the codebase to ensure consistent IP display
 #   in log messages. It removes redundant location names and shows both IPs when available.
@@ -1472,17 +1564,6 @@ format_peer_ip_display() {
 # Returns:
 #   0: File was sourced successfully
 #   1: File could not be sourced (doesn't exist or has errors)
-#
-# Examples:
-#   if ! safe_source_lib "${LIB_DIR}/constants.sh"; then
-#       # Fallback constants
-#       readonly SECONDS_PER_MINUTE=60
-#   fi
-#
-#   safe_source_lib "${LIB_DIR}/common.sh" || {
-#       # Fallback functions
-#       get_unix_timestamp() { date +%s; }
-#   }
 #
 # Note:
 #   Suppresses stderr output (2>/dev/null) to avoid error messages when
@@ -1523,16 +1604,6 @@ safe_source_lib() {
 # Side effects:
 #   Sets global variable LIB_DIR to the resolved path
 #   In fake mode (NO_ESCALATE=1), continues execution even if resolution fails
-#
-# Examples:
-#   # Resolve lib/ directory from lib/config/config_loading.sh (go up one level)
-#   resolve_lib_dir "${BASH_SOURCE[0]}" 1
-#
-#   # Resolve lib/ directory from lib/config.sh (no levels up needed)
-#   resolve_lib_dir "${BASH_SOURCE[0]}" 0
-#
-#   # Use default (BASH_SOURCE[0], 0 levels)
-#   resolve_lib_dir
 #
 # Note:
 #   - Uses readlink -f if available for better symlink resolution
@@ -1607,16 +1678,9 @@ resolve_lib_dir() {
 # Arguments:
 #   $1: Error message to log
 #
-# Returns:
-#   0: Always succeeds (logging never fails)
-#
 # Output:
 #   - If log_message is available: logs via log_message to LOG_FILE and stderr
 #   - Otherwise: prints error message to stderr
-#
-# Examples:
-#   log_module_error "Failed to source detection/network_validation.sh"
-#   log_module_error "Failed to source state_paths.sh"
 #
 # Note:
 #   This function is used during module loading when log_message may not be available yet.

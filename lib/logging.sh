@@ -3,7 +3,7 @@
 # Logging functions for UDM VPN Monitor
 # Provides centralized logging functionality with timestamp and level support
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Source common utility functions
@@ -16,12 +16,6 @@ source "${LIB_DIR}/common.sh"
 #
 # Returns a formatted timestamp string suitable for log entries.
 # Format: YYYY-MM-DD HH:MM:SS (e.g., "2025-01-15 14:30:45")
-#
-# Arguments:
-#   None
-#
-# Returns:
-#   0: Always succeeds
 #
 # Output:
 #   Prints formatted timestamp string to stdout
@@ -156,20 +150,9 @@ log_message() {
 # Fake mode allows the script to run checks and log errors but exit gracefully
 # instead of crashing on configuration or initialization errors.
 #
-# Arguments:
-#   None
-#
 # Returns:
 #   0: Script is in fake mode (NO_ESCALATE=1)
 #   1: Script is not in fake mode (NO_ESCALATE=0 or unset)
-#
-# Examples:
-#   if is_fake_mode; then
-#       handle_error "ERROR" "Config error" 0
-#       exit 0
-#   else
-#       die "Config error"
-#   fi
 #
 # Note:
 #   Checks the NO_ESCALATE environment variable
@@ -213,9 +196,6 @@ die() {
 # Arguments:
 #   $@ - Message arguments, optionally ending with numeric exit code
 #
-# Returns:
-#   0: Always succeeds
-#
 # Output:
 #   Prints pipe-delimited values to stdout: "message|exit_code|exit_code_provided"
 #   - message: The parsed message (may be empty)
@@ -244,7 +224,7 @@ _parse_message_and_exit_code() {
 		# Use array indexing to get last argument (shellcheck SC2124)
 		local args_array=("$@")
 		local last_arg="${args_array[$((arg_count - 1))]}"
-		if [[ "$last_arg" =~ ^[0-9]+$ ]]; then
+		if is_non_negative_integer "$last_arg"; then
 			# Last argument is numeric - treat as exit code
 			exit_code="$last_arg"
 			exit_code_provided=1
@@ -253,7 +233,8 @@ _parse_message_and_exit_code() {
 			message="$*"
 		else
 			# Non-numeric last argument is treated as part of message
-			# Set exit_code to 0 to prevent accidental exits when exit code parsing fails
+			# Default exit_code to 0: log only, don't exit (callers that want fatal
+			# behavior must pass an explicit non-zero exit code)
 			message="$*"
 			exit_code="0"
 			exit_code_provided=0
@@ -279,7 +260,9 @@ _parse_message_and_exit_code() {
 #   $1: Severity level (ERROR, WARNING, INFO)
 #   $2: Prefix name (location name or "SYSTEM" for system-level messages) - REQUIRED
 #   $3: Error message to log
-#   $4: Exit code (optional, defaults to 1, only used for ERROR severity)
+#   $4: Exit code (optional, only used for ERROR severity)
+#       If omitted, defaults to 0 (log only, do not exit)
+#       Pass a non-zero value (e.g., 1) to make ERROR severity fatal
 #
 # Returns:
 #   0: Always returns 0 (unless severity is ERROR and exit_code is non-zero, then exits)
@@ -294,9 +277,16 @@ _parse_message_and_exit_code() {
 #   handle_error "WARNING" "SYSTEM" "Optional feature unavailable, using fallback"
 #   handle_error "WARNING" "NYC" "Optional feature unavailable, using fallback"
 #
-#   # Fatal error (logs error and exits)
+#   # Fatal error (logs error and exits with code 1)
 #   handle_error "ERROR" "SYSTEM" "Critical configuration missing" 1
 #   handle_error "ERROR" "NYC" "Critical configuration missing" 1
+#
+#   # Non-fatal ERROR (logs error, continues execution - no exit code provided)
+#   handle_error "ERROR" "SYSTEM" "Recoverable error occurred"
+#   # Caller must handle flow control (e.g., return 1)
+#
+#   # Non-fatal ERROR (logs error, continues - explicit exit code 0)
+#   handle_error "ERROR" "SYSTEM" "Error logged but not fatal" 0
 #
 #   # Informational error (logs info, continues execution)
 #   handle_error "INFO" "SYSTEM" "Operation completed with minor issues"
@@ -426,13 +416,7 @@ handle_error_or_exit_fake_mode() {
 #   - Logs warning message via log_message if command is not available
 #   - Does not exit script (allows graceful degradation)
 #
-# Examples:
-#   if warn_if_missing "ipsec"; then
-#       ipsec status
-#   fi
-#
 # Note:
-#   Requires log_message function to be available (from this file)
 #   Uses command -v to check command availability
 #   This function should be used for optional commands that enhance functionality
 #   but are not critical for script operation

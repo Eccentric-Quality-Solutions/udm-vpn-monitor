@@ -1,23 +1,29 @@
 # Code Review Lessons Learned
 
 **Date:** 2025-01-15
-**Last Updated:** 2026-02-14
+**Last Updated:** 2026-07-19
 **Context:** Comprehensive codebase review for errors, bugs, DRY violations, and bad practices
-
-**Note:** For a pragmatic assessment of this document's value and recommendations for improvement, see `CODE_REVIEW_LESSONS_LEARNED_ASSESSMENT.md`.
 
 ## Overview
 
 This document captures lessons learned from conducting systematic code reviews. These patterns should be applied systematically to prevent similar issues in the future.
 
-**Note:** Many of these lessons have been consolidated into actionable patterns in `CODE_PATTERNS.md`. This document preserves the historical context of how patterns were discovered, including specific bugs found, their impact, and how they were fixed. For current coding patterns and best practices, see `CODE_PATTERNS.md`.
+**Use `CODE_PATTERNS.md` for day-to-day coding and review** — search it during review, don't read linearly. This document is **historical context**: specific bugs, impact, and fixes. See also [ISSUES_AND_TECH_DECISIONS.md](../ISSUES_AND_TECH_DECISIONS.md) for a short distillation.
+
+**Document structure:** Sections **1–29** (plus **20a**, **21a**) are full write-ups. Items **30–49** in [Summary: Key Takeaways](#summary-key-takeaways) are summary-only bullets. Bash gotchas **39–41**, **45**, **47–49** are expanded in [BASH_CODING_GUIDE.md](BASH_CODING_GUIDE.md#review-discovered-bash-gotchas); deploy/SSH patterns (**42**, **46**) and test infra (**43**, **44**) stay in summary + `CODE_PATTERNS.md`. Testing patterns live in [TEST_PATTERNS.md](../testing/TEST_PATTERNS.md).
+
+**External style guides:** We align with [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html) quoting, `[[ ]]`, ShellCheck, and `shfmt` — but **we do not follow** its advice to rewrite scripts over ~100 lines in a structured language. UDM OS constraints (no extra runtimes, cron resilience, IPsec tooling) require a large shell codebase; see [ARCHITECTURE.md](ARCHITECTURE.md) and project rules.
+
+### Sidebar: Name operations by what `ip` actually does (2026-04)
+
+Ensuring `LOCAL_UDM_IP` for `ping -I` uses **`ip addr add … dev <iface>`** (local address on an interface), not **`ip route add`**. Calling that a “route” in function names or logs confused it with UniFi route policy and FIB routes. Prefer names like **default LAN interface** / **ping source address** and a single constant (**`DEFAULT_LAN_INTERFACE`**, default `br0`).
 
 ---
 
 ## 1. Always Use Abstraction Layers Consistently
 
 **Impact Level:** Critical  
-**Applicability:** Universal  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
@@ -57,39 +63,22 @@ atomic_write_file "$state_file" "$value"
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "State Management Patterns" → "Use Abstraction Layers for State File Paths" for the consolidated pattern
-- See `lib/state.sh:get_peer_state_file_path()` for reference implementation
+- See `lib/state/state_paths.sh:get_peer_state_file_path()` for reference implementation
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **DRY Principle (Don't Repeat Yourself):** Abstraction layers are a fundamental application of DRY, ensuring path construction logic exists in one place
-- **Single Source of Truth:** Using abstraction functions ensures all code uses the same path construction logic
-- **Encapsulation:** Abstraction layers encapsulate implementation details, making refactoring easier
-
-**References:**
-- [Martin Fowler - Abstraction](https://martinfowler.com/bliki/Abstraction.html) - Discusses the value of abstraction layers in software design
-- [Clean Code by Robert C. Martin](https://www.amazon.com/Clean-Code-Handbook-Software-Craftsmanship/dp/0132350882) - Emphasizes the importance of abstraction and avoiding duplication
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - Advocates for DRY principle and abstraction layers
-
-**Divergence:** None - This lesson aligns perfectly with established software engineering principles.
-
-**Recommendation:** ✅ **Keep** - This is a fundamental best practice that should be maintained.
 
 ---
 
 ## 2. Always Use Validation Functions Instead of Inline Regex
 
 **Impact Level:** Critical  
-**Applicability:** Universal  
+**Applicability:** Universal (config/user/network input)  
 **Actionability:** High
 
 ### Problem
 During review, we found duplicate IP validation logic:
 - `validate_ipv4()` function exists with proper validation (regex + octet range checks)
 - Inline regex checks in `check_ping_connectivity()` (line 702) ✅ **FIXED**
-- `check_route_exists()` already uses `validate_ip_address()` ✅ **ALREADY CORRECT**
+- `check_local_ip_on_default_lan()` already uses `validate_ip_address()` ✅ **ALREADY CORRECT**
 
 ### Impact
 - Inconsistent validation logic across codebase
@@ -98,53 +87,36 @@ During review, we found duplicate IP validation logic:
 - Inline regex doesn't validate octet ranges (0-255), allowing invalid IPs like "999.999.999.999"
 
 ### Lesson
-**Always use existing validation functions instead of inline regex patterns.** Validation functions:
-- Provide consistent validation logic
-- Include proper range checks (not just format matching)
-- Handle edge cases (empty strings, etc.)
-- Make maintenance easier (single source of truth)
-- Are more secure (proper validation prevents injection attacks)
+**Use existing validation functions for config, user, and network input — not inline regex.** Validation functions provide range checks, edge-case handling, and a single source of truth.
+
+**Exception — trusted structured output:** Inline regex is acceptable when parsing **kernel/tool output** (e.g. `ip xfrm state`, `ip route`) or log redaction filters, especially via shared helpers in `lib/common.sh` (`extract_spi_from_xfrm_line`, `build_xfrm_*_grep_pattern`). That is extraction/filtering, not accepting user input as valid.
 
 ### Pattern to Follow
 ```bash
-# ✅ GOOD: Use validation function
+# ✅ GOOD: Use validation function for input
 if validate_ipv4 "$target_ip"; then
     # IPv4 handling
 fi
 
-# ❌ BAD: Inline regex (incomplete validation)
+# ✅ GOOD: Shared helper for structured xfrm line (not user input)
+spi=$(extract_spi_from_xfrm_line "$line")
+
+# ❌ BAD: Inline regex on config/user IP (incomplete validation)
 if [[ "$target_ip" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-    # IPv4 handling (but accepts invalid octets like 999)
+    # Accepts invalid octets like 999
 fi
 ```
 
 ### Systematic Application
-- Before using regex for IP validation, check if `validate_ipv4()` or `validate_ip_address()` exists
-- Always use validation functions instead of inline regex
-- Validation functions provide stricter checks (octet ranges) than simple regex patterns
+- Before using regex for **input** validation, check if `validate_ipv4()` or `validate_ip_address()` exists
+- For **structured output**, prefer shared helpers in `CODE_PATTERNS.md` → "Shared Config and XFRM Regex Helpers"
+- Do not flag intentional xfrm/route parsing regex during review if it uses centralized helpers or is clearly output extraction
 
 ### Related Patterns
-- See `CODE_PATTERNS.md` section "Validation Patterns" → "Use Validation Functions Instead of Inline Regex" for the consolidated pattern
+- See `CODE_PATTERNS.md` section "Validation Patterns" → "Use Validation Functions Instead of Inline Regex"
+- See `CODE_PATTERNS.md` → "Shared Config and XFRM Regex Helpers"
 - See `lib/common.sh:validate_ipv4()` and `lib/common.sh:validate_ip_address()` for reference implementations
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Single Responsibility Principle:** Validation functions have one clear purpose
-- **DRY Principle:** Centralized validation logic prevents duplication
-- **Security Best Practices:** Proper validation functions include range checks that simple regex cannot provide
-- **Maintainability:** Changes to validation logic only need to be made in one place
-
-**References:**
-- [OWASP Input Validation Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html) - Recommends centralized validation functions
-- [CWE-20: Improper Input Validation](https://cwe.mitre.org/data/definitions/20.html) - Highlights the importance of proper validation
-- [Secure Coding Practices](https://www.securecoding.cert.org/confluence/display/seccode/Top+10+Secure+Coding+Practices) - Emphasizes centralized validation
-
-**Divergence:** None - This lesson aligns with security and maintainability best practices.
-
-**Recommendation:** ✅ **Keep** - Critical for security and maintainability.
 
 ---
 
@@ -212,23 +184,6 @@ grep -rn "function_name.*\"[^"]*\"[^,)]*$" lib/ scripts/ --include="*.sh"
 - When `var` is set, the pattern `${var:+word1}${var:-word2}` expands to `word1` + `var` (not `word1` + `word2`)
 - **Fix:** Use only `${var:+word}` if `var` should always be provided, or use conditional logic
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Type Safety:** Verifying function signatures prevents runtime errors
-- **Static Analysis:** Modern tools (like shellcheck) can catch signature mismatches
-- **Refactoring Safety:** When changing signatures, all call sites must be updated
-
-**References:**
-- [Refactoring by Martin Fowler](https://refactoring.com/) - Emphasizes the importance of updating all call sites when refactoring
-- [ShellCheck Documentation](https://github.com/koalaman/shellcheck) - Static analysis tool that can detect signature mismatches
-- [Code Complete by Steve McConnell](https://www.amazon.com/Code-Complete-Practical-Handbook-Construction/dp/0735619670) - Discusses function design and call verification
-
-**Divergence:** None - This is a fundamental programming best practice.
-
-**Recommendation:** ✅ **Keep** - Essential for preventing bugs during refactoring.
 
 ---
 
@@ -273,23 +228,6 @@ fi
 - Use `DEBUG=1` environment variable for debug output
 - Use `debug_log()` function for consistent debug logging
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Version Control Best Practice:** Version control systems preserve history, so commented code is unnecessary
-- **Code Clarity:** Commented code adds confusion about what's active
-- **Maintenance Burden:** Commented code still needs to be maintained or removed later
-
-**References:**
-- [Clean Code by Robert C. Martin](https://www.amazon.com/Clean-Code-Handbook-Software-Craftsmanship/dp/0132350882) - Chapter on comments advises removing dead code
-- [The Art of Readable Code](https://www.amazon.com/Art-Readable-Code-Practical-Techniques/dp/0596802293) - Emphasizes removing unnecessary code
-- [Git Best Practices](https://www.atlassian.com/git/tutorials/comparing-workflows) - Version control makes code history accessible without comments
-
-**Divergence:** None - This aligns with modern version control practices.
-
-**Recommendation:** ✅ **Keep** - Modern best practice with version control.
 
 ---
 
@@ -328,23 +266,6 @@ Initially flagged "potential division by zero" in `check_ping_multiple_ips()`, b
 - Check if edge cases are already handled
 - Verify with code execution trace if needed
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Scientific Method:** Verify before documenting is fundamental to accurate documentation
-- **Code Review Best Practices:** False positives waste time and reduce credibility
-- **Thoroughness:** Understanding context before flagging issues is essential
-
-**References:**
-- [Code Review Best Practices](https://smartbear.com/learn/code-review/best-practices-for-peer-code-review/) - Emphasizes verifying findings before reporting
-- [Effective Code Reviews](https://www.atlassian.com/blog/add-ons/code-review-best-practices) - Recommends thorough verification
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - "Don't Assume It - Prove It"
-
-**Divergence:** None - This is standard practice in code reviews.
-
-**Recommendation:** ✅ **Keep** - Essential for maintaining review credibility.
 
 ---
 
@@ -355,9 +276,9 @@ Initially flagged "potential division by zero" in `check_ping_multiple_ips()`, b
 **Actionability:** Medium
 
 ### Problem
-Found `sanitize_location_name()` defined in both:
-- `lib/config.sh` (lines 1516-1541)
-- `lib/state.sh` (lines 146-171)
+Found `sanitize_location_name()` defined in both aggregate entry files (pre-decomposition):
+- `lib/config.sh` (later `lib/config/location_parsing.sh`)
+- `lib/state.sh` (later `lib/state/state_paths.sh`)
 
 Identical implementations that could diverge over time.
 
@@ -386,32 +307,18 @@ Identical implementations that could diverge over time.
 - Use grep regularly to find duplicate implementations
 - Consolidate duplicates during code reviews
 
+### Related Patterns
+- When consolidating, prefer `lib/common.sh` for shared utilities
+
 ### Resolution Example
 When consolidating `sanitize_location_name()`:
 1. ✅ Moved function to `lib/common.sh` (shared utilities)
-2. ✅ Removed duplicates from `lib/config.sh` and `lib/state.sh`
+2. ✅ Removed duplicates from config and state modules (formerly `lib/config.sh` and `lib/state.sh`)
 3. ✅ Removed duplicate from `scripts/migrate-config-to-locations.sh`
 4. ✅ Updated documentation to note function location
 5. ✅ Verified all tests pass
 6. ✅ Verified both files source `common.sh` (ensuring function availability)
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **DRY Principle:** Code duplication violates the fundamental DRY principle
-- **Maintainability:** Duplicated code must be updated in multiple places
-- **Consistency Risk:** Duplicated implementations can diverge over time
-
-**References:**
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - "DRY - Don't Repeat Yourself"
-- [Refactoring by Martin Fowler](https://refactoring.com/) - "Extract Function" pattern addresses duplication
-- [Code Complete by Steve McConnell](https://www.amazon.com/Code-Complete-Practical-Handbook-Construction/dp/0735619670) - Discusses the costs of code duplication
-
-**Divergence:** None - This is a fundamental software engineering principle.
-
-**Recommendation:** ✅ **Keep** - Core principle of software engineering.
 
 ---
 
@@ -458,23 +365,6 @@ Tests for failure type detection use empty location name (`""`), but production 
 - Use grep to find all call sites and ensure tests cover them
 - Add integration tests that exercise full code paths
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Test-Driven Development:** Tests should reflect actual usage patterns
-- **Integration Testing:** Tests should exercise the same code paths as production
-- **False Confidence:** Tests that don't match production usage provide false confidence
-
-**References:**
-- [Test-Driven Development by Kent Beck](https://www.amazon.com/Test-Driven-Development-Kent-Beck/dp/0321146530) - Emphasizes testing real usage patterns
-- [Growing Object-Oriented Software, Guided by Tests](https://www.amazon.com/Growing-Object-Oriented-Software-Guided-Tests/dp/0321503627) - Discusses testing production code paths
-- [The Art of Unit Testing](https://www.manning.com/books/the-art-of-unit-testing) - Emphasizes realistic test scenarios
-
-**Divergence:** None - This aligns with testing best practices.
-
-**Recommendation:** ✅ **Keep** - Essential for effective testing.
 
 ---
 
@@ -504,23 +394,6 @@ Tests for failure type detection use empty location name (`""`), but production 
 - Document findings in structured format
 - Follow up on high-priority items immediately
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Structured Approach:** Systematic reviews are more effective than ad-hoc reviews
-- **Code Review Best Practices:** Industry standards recommend structured review processes
-- **Coverage:** Systematic approaches ensure comprehensive coverage
-
-**References:**
-- [SmartBear Code Review Best Practices](https://smartbear.com/learn/code-review/best-practices-for-peer-code-review/) - Recommends systematic review processes
-- [Atlassian Code Review Guide](https://www.atlassian.com/blog/add-ons/code-review-best-practices) - Emphasizes structured approaches
-- [Microsoft Code Review Guidelines](https://docs.microsoft.com/en-us/azure/devops/repos/git/pull-requests) - Recommends systematic review processes
-
-**Divergence:** None - This aligns with industry best practices.
-
-**Recommendation:** ✅ **Keep** - Standard industry practice.
 
 ---
 
@@ -576,23 +449,6 @@ When reviewing code, check for:
 - [ ] Inconsistent error handling
 - [ ] Magic numbers without constants
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Pattern Recognition:** Identifying common patterns helps prevent recurring issues
-- **Code Review Checklists:** Industry best practices recommend pattern-based checklists
-- **Anti-patterns:** Recognizing anti-patterns is a key review skill
-
-**References:**
-- [Code Review Best Practices](https://www.atlassian.com/blog/add-ons/code-review-best-practices) - Recommends pattern-based checklists
-- [AntiPatterns: Refactoring Software, Architectures, and Projects in Crisis](https://www.amazon.com/AntiPatterns-Refactoring-Software-Architectures-Projects/dp/0471197130) - Discusses recognizing anti-patterns
-- [Design Patterns: Elements of Reusable Object-Oriented Software](https://www.amazon.com/Design-Patterns-Elements-Reusable-Object-Oriented/dp/0201633612) - Pattern recognition in software
-
-**Divergence:** None - This is standard practice.
-
-**Recommendation:** ✅ **Keep** - Valuable for systematic reviews.
 
 ---
 
@@ -700,7 +556,7 @@ parse_quoted_value() {
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "String Parsing and Manipulation Patterns" → "Character-by-Character Parsing for Complex Syntax" for the consolidated pattern
-- See `lib/config.sh:safe_parse_config_file()` for reference implementation
+- See `lib/config/config_loading.sh:safe_parse_config_file()` for reference implementation
 
 ### Example: Quote Parsing Edge Cases
 
@@ -722,23 +578,6 @@ parse_quoted_value() {
 - ✅ Empty quoted strings (both `""` and `''`)
 - ✅ Single quotes with no escaping
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Parser Design:** State machines are the standard approach for complex parsing
-- **Regex Limitations:** Regex cannot handle context-dependent parsing (like nested quotes)
-- **Formal Language Theory:** Context-free grammars require more than regex
-
-**References:**
-- [Compilers: Principles, Techniques, and Tools (Dragon Book)](https://www.amazon.com/Compilers-Principles-Techniques-Tools-2nd/dp/0321486811) - Standard reference on parsing
-- [Regular Expressions vs. Parsers](https://stackoverflow.com/questions/1732348/regex-match-open-tags-except-xhtml-self-contained-tags) - Discusses regex limitations
-- [Parser Combinators](https://en.wikipedia.org/wiki/Parser_combinator) - Alternative parsing approaches
-
-**Divergence:** None - This aligns with formal parsing theory.
-
-**Recommendation:** ✅ **Keep** - Correct approach for complex parsing.
 
 ---
 
@@ -860,7 +699,7 @@ validate_config_var() {
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "State Management Patterns" → "Persist Corrected Values After Validation" for the consolidated pattern
-- See `lib/config.sh:validate_config_var()` for reference implementation
+- See `lib/config/config_validation.sh:validate_config_var()` for reference implementation
 
 ### Example: Validation Correction Persistence
 
@@ -886,30 +725,13 @@ validate_config_var() {
 - ✅ Valid value is preserved (not overwritten)
 - ✅ Global variable is updated after all corrections
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Side Effects:** Functions that transform values should persist those transformations
-- **State Management:** Corrected values must be saved to maintain consistency
-- **Defensive Programming:** Explicit persistence prevents lost corrections
-
-**References:**
-- [Clean Code by Robert C. Martin](https://www.amazon.com/Clean-Code-Handbook-Software-Craftsmanship/dp/0132350882) - Discusses function side effects and state management
-- [Effective Java by Joshua Bloch](https://www.amazon.com/Effective-Java-Joshua-Bloch/dp/0134685997) - Emphasizes explicit state management
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - "Design by Contract" discusses state consistency
-
-**Divergence:** None - This is a fundamental principle of state management.
-
-**Recommendation:** ✅ **Keep** - Essential for correct state management.
 
 ---
 
 ## 12. Always Check File Readability Before File Operations
 
 **Impact Level:** Critical  
-**Applicability:** Domain-Specific  
+**Applicability:** Bash (unreadable files hang commands)  
 **Actionability:** High
 
 ### Problem
@@ -1170,30 +992,13 @@ When adding new file operations, ensure:
 - Not outputting empty strings from functions that return values
 - Assuming commands will fail fast on unreadable files (they hang instead)
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices (with context)**
-
-**Best Practice Support:**
-- **Defensive Programming:** Checking permissions before operations prevents failures
-- **Error Handling:** Proactive checks are better than reactive error handling
-- **Bash-Specific:** The lesson's focus on preventing hangs is bash-specific but valid
-
-**References:**
-- [Bash Guide for Beginners](https://tldp.org/LDP/Bash-Beginners-Guide/html/) - Discusses file permission checks
-- [Advanced Bash Scripting Guide](https://tldp.org/LDP/abs/html/) - File operation best practices
-- [Defensive Programming](https://en.wikipedia.org/wiki/Defensive_programming) - Proactive error checking
-
-**Divergence:** Minor - The specific issue (commands hanging on unreadable files) is bash-specific, but the principle of checking permissions is universal.
-
-**Recommendation:** ✅ **Keep** - Important for bash scripting, aligns with defensive programming.
 
 ---
 
 ## 13. Always Respect Fake Mode in All Error Paths
 
 **Impact Level:** Important  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific (BATS fake mode / `NO_ESCALATE`)  
 **Actionability:** High
 
 ### Problem
@@ -1224,7 +1029,7 @@ fi
 if [[ $is_writable -eq 0 ]]; then
     local error_msg="STATE_DIR is not writable: $lockfile_dir"
     if type handle_error_or_exit_fake_mode >/dev/null 2>&1; then
-        if ! handle_error_or_exit_fake_mode "$error_msg" "${EXIT_PERMISSION_ERROR:-4}"; then
+        if ! handle_error_or_exit_fake_mode "SYSTEM" "$error_msg" "${EXIT_PERMISSION_ERROR:-4}"; then
             # In fake mode, exit gracefully
             exit "${EXIT_SUCCESS:-0}"
         fi
@@ -1292,25 +1097,9 @@ fi
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "Error Handling Patterns" → "Fake Mode Support" for the consolidated pattern
 - See `DEVELOPER.md` section "Error Handling Patterns" for more examples
-- See `lib/config.sh:handle_fatal_config_error()` for reference implementation
+- See `lib/config/config_loading.sh:handle_fatal_config_error()` for reference implementation
 - See `lib/lockfile.sh:check_directory_writable_for_lockfile()` for fatal permission error handling example
 
-### Best Practices Comparison
-
-**Alignment:** ⚠️ **Domain-Specific (Justified Divergence)**
-
-**Best Practice Support:**
-- **Testability:** Test modes are a common pattern for testing error handling
-- **Graceful Degradation:** Fake mode allows testing without actual failures
-
-**References:**
-- [Testing Best Practices](https://testing.googleblog.com/) - Discusses test modes and mocking
-- [xUnit Test Patterns](https://www.amazon.com/xUnit-Test-Patterns-Refactoring-Code/dp/0131495054) - Test doubles and fake objects
-- [Working Effectively with Legacy Code](https://www.amazon.com/Working-Effectively-Legacy-Michael-Feathers/dp/0131177052) - Discusses test modes
-
-**Divergence:** This is a domain-specific pattern (test mode/fake mode) rather than a universal best practice. However, it's a valid pattern for testability.
-
-**Recommendation:** ✅ **Keep** - Domain-specific but justified for testability.
 
 ---
 
@@ -1367,26 +1156,9 @@ fi
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "Error Handling Patterns" → "Track Error State When Functions Log But Don't Exit" for the consolidated pattern
-- See `lib/config.sh:safe_parse_config_file()` for reference implementation
+- See `lib/config/config_loading.sh:safe_parse_config_file()` for reference implementation
 - See `lib/logging.sh:handle_error_or_exit_fake_mode()` for return value behavior
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Error Propagation:** Errors must be tracked and propagated to callers
-- **Return Value Checking:** Functions that can fail must communicate failure status
-- **Error Handling:** Proper error handling requires tracking error state
-
-**References:**
-- [Clean Code by Robert C. Martin](https://www.amazon.com/Clean-Code-Handbook-Software-Craftsmanship/dp/0132350882) - Error handling chapter
-- [Code Complete by Steve McConnell](https://www.amazon.com/Code-Complete-Practical-Handbook-Construction/dp/0735619670) - Error handling best practices
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - "Crash Early" principle
-
-**Divergence:** None - This is standard error handling practice.
-
-**Recommendation:** ✅ **Keep** - Essential for proper error handling.
 
 ---
 
@@ -1448,24 +1220,8 @@ fi
 - See `vpn-keepalive.sh:stop_daemon()` for reference implementation
 - See `lib/lockfile.sh` for similar race condition handling in lockfile operations
 - See `ACCEPTABLE_RISKS.md` for documented race conditions that are acceptable
+- **PID file single-owner:** For daemon PID files (systemd Type=forking), let only the parent write; the child must not touch the PID file on exit to avoid races. `stop_daemon` and `is_running()` handle removal. (vpn-keepalive.sh fix 2026-02-23)
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **TOCTOU (Time-Of-Check-Time-Of-Use):** Classic race condition pattern
-- **Concurrent Programming:** Race conditions are a fundamental concern in concurrent systems
-- **Defensive Programming:** Verifying state after operations prevents race condition bugs
-
-**References:**
-- [The Art of Multiprocessor Programming](https://www.amazon.com/Art-Multiprocessor-Programming-Revised-Reprint/dp/0123973376) - Race conditions and concurrency
-- [Operating System Concepts](https://www.amazon.com/Operating-System-Concepts-Abraham-Silberschatz/dp/1118063333) - TOCTOU and race conditions
-- [Concurrent Programming in Java](https://www.amazon.com/Concurrent-Programming-Java-Second-Edition/dp/0201310090) - Race condition handling
-
-**Divergence:** None - This is a fundamental concurrency principle.
-
-**Recommendation:** ✅ **Keep** - Critical for concurrent systems.
 
 ---
 
@@ -1480,7 +1236,7 @@ fi
 ### Problem
 Functions that check for operation success but log success messages regardless of the check result create misleading logs and hide failures.
 
-**Example Bug:**
+**Example Bug (historical — `set_cooldown()` removed; cooldown replaced by `MIN_RESTART_INTERVAL_SECONDS`):**
 ```bash
 # ❌ BAD: Logs success even when write fails
 set_cooldown() {
@@ -1537,34 +1293,16 @@ set_cooldown() {
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "Logging Patterns" → "Don't Log Success When Operations Fail" for the consolidated pattern
-- See `lib/state.sh:set_cooldown()` for correct pattern
-- See `lib/state.sh:set_peer_state()` for comparison (returns error code, doesn't log success)
+- See `lib/state/peer_state.sh:set_peer_state()` for correct pattern (returns error code, doesn't log success on failure)
 - See `tests/test_recovery_cascading_failures.sh` for test that verifies error handling
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Logging Accuracy:** Logs must accurately reflect system state
-- **Observability:** Misleading logs make debugging and monitoring difficult
-- **Error Handling:** Success should only be logged when operations actually succeed
-
-**References:**
-- [Observability Engineering](https://www.oreilly.com/library/view/observability-engineering/9781492076438/) - Accurate logging is essential for observability
-- [The Art of Monitoring](https://www.artofmonitoring.com/) - Logging best practices
-- [Site Reliability Engineering](https://sre.google/books/) - Accurate logging for operations
-
-**Divergence:** None - This is a fundamental logging best practice.
-
-**Recommendation:** ✅ **Keep** - Essential for accurate observability.
 
 ---
 
 ## 17. Always Sort Timestamps When Finding Min/Max Values
 
 **Impact Level:** Important  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
@@ -1611,14 +1349,12 @@ last_restart=$(tail -n 1 "$RESTART_COUNT_FILE" 2>/dev/null | grep -E '^[0-9]+$' 
 - Rate limiting refactoring (2026-01-12)
 - `lib/state/global_state.sh:check_rate_limit()` - Fixed to sort timestamps
 
-**Recommendation:** ✅ **Keep** - Critical for correct rate limiting behavior.
-
 ---
 
 ## 18. Always Validate Timestamp Arithmetic to Prevent Overflow/Underflow
 
 **Impact Level:** Important  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 **Note:** Testing-related patterns for this lesson may be found in `TEST_PATTERNS.md`. This section preserves the historical context of the bug discovery and fix.
@@ -1673,30 +1409,13 @@ elapsed_time=$(($(get_unix_timestamp) - verify_start_time))
 - See `lib/common.sh:safe_timestamp_add()` for safe addition
 - See `lib/common.sh:safe_timestamp_diff()` for safe difference calculation
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Integer Overflow:** Arithmetic operations can overflow, causing undefined behavior
-- **Defensive Programming:** Validating inputs and clamping results prevents errors
-- **Year 2038 Problem:** Timestamp arithmetic is a known concern (though less relevant with 64-bit)
-
-**References:**
-- [Secure Coding in C and C++](https://www.amazon.com/Secure-Coding-C-Second-Edition/dp/0321822137) - Integer overflow prevention
-- [CERT C Coding Standard](https://www.amazon.com/CERT-C-Coding-Standard-Second/dp/013179158X) - Safe arithmetic operations
-- [Year 2038 Problem](https://en.wikipedia.org/wiki/Year_2038_problem) - Timestamp arithmetic concerns
-
-**Divergence:** None - This aligns with safe arithmetic practices.
-
-**Recommendation:** ✅ **Keep** - Important for robust timestamp handling.
 
 ---
 
 ## 19. Always Validate Arithmetic Operations and Clamp Results to Expected Ranges
 
 **Impact Level:** Important  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 **Note:** Testing-related patterns for this lesson may be found in `TEST_PATTERNS.md`. This section preserves the historical context of the bug discovery and fix.
@@ -1755,23 +1474,6 @@ fi
 - See `lib/resources.sh:get_cpu_usage()` for example of input validation and result clamping
 - See `lib/common.sh:safe_timestamp_*()` functions for safe arithmetic patterns
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Input Validation:** Validating inputs before calculations prevents errors
-- **Defensive Programming:** Clamping results to expected ranges prevents invalid states
-- **Range Checking:** Percentage calculations should always be in 0-100 range
-
-**References:**
-- [Secure Coding Practices](https://www.securecoding.cert.org/confluence/display/seccode/Top+10+Secure+Coding+Practices) - Input validation
-- [Code Complete by Steve McConnell](https://www.amazon.com/Code-Complete-Practical-Handbook-Construction/dp/0735619670) - Defensive programming
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - "Design by Contract"
-
-**Divergence:** None - This is standard defensive programming.
-
-**Recommendation:** ✅ **Keep** - Essential for robust calculations.
 
 ---
 
@@ -1894,23 +1596,6 @@ When using EXIT traps for cleanup, the cleanup function must preserve the exit c
 - See `lib/lockfile.sh:acquire_lockfile_flock()` for complete example
 - See `lib/lockfile.sh:acquire_lockfile_fallback()` for fallback pattern
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Exit Code Semantics:** Exit codes communicate success/failure to calling processes
-- **Error Propagation:** Cleanup must not mask original error conditions
-- **Bash Best Practices:** EXIT traps must preserve the original exit code
-
-**References:**
-- [Advanced Bash Scripting Guide](https://tldp.org/LDP/abs/html/) - Exit codes and traps
-- [Bash Guide for Beginners](https://tldp.org/LDP/Bash-Beginners-Guide/html/) - Error handling
-- [Shell Scripting Best Practices](https://google.github.io/styleguide/shellguide.html) - Exit code handling
-
-**Divergence:** None - This is bash scripting best practice.
-
-**Recommendation:** ✅ **Keep** - Critical for proper error handling in bash.
 
 ---
 
@@ -2079,23 +1764,6 @@ acquire_lockfile_flock() {
 - See `lib/lockfile.sh:acquire_lockfile_fallback()` for fallback pattern
 - Always test exit code preservation in test suite
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Strict Mode:** `set -u` is a best practice for catching uninitialized variables
-- **Defensive Programming:** Default value expansion prevents errors
-- **Bash Best Practices:** Handling unset variables in cleanup is essential
-
-**References:**
-- [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html) - Recommends `set -u`
-- [Advanced Bash Scripting Guide](https://tldp.org/LDP/abs/html/) - Parameter expansion
-- [Bash Best Practices](https://mywiki.wooledge.org/BashGuide) - Strict mode and parameter expansion
-
-**Divergence:** None - This is bash scripting best practice.
-
-**Recommendation:** ✅ **Keep** - Essential for robust bash scripts.
 
 ---
 
@@ -2131,7 +1799,7 @@ fi
 ## 22. Always Extract External IP from LOCATIONS Using Helper Function
 
 **Impact Level:** Critical  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
@@ -2174,25 +1842,11 @@ local external_peer_ip="${LOCATIONS[$location_name]}"
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "Configuration Patterns" → "Extract External IP from LOCATIONS Using Helper Function" for the consolidated pattern
-- See `lib/recovery.sh:verify_ipsec_connections_active()` for correct pattern
-- See `lib/recovery.sh:full_restart()` for fixed pattern
+- See `lib/recovery/recovery_verification.sh:verify_ipsec_connections_active()` for correct pattern
+- See `lib/recovery/recovery_orchestration.sh:full_restart()` for fixed pattern
 - `LOCATIONS` format: `"external:IP|internal:IPs"` (pipe separator)
 - Always validate extracted IP is non-empty before use
 
-### Best Practices Comparison
-
-**Alignment:** ⚠️ **Domain-Specific (Justified)**
-
-**Best Practice Support:**
-- **Abstraction Layers:** Using helper functions is consistent with Lesson 1
-- **Data Structure Encapsulation:** Helper functions hide implementation details
-
-**References:**
-- See Lesson 1 references for abstraction layer principles
-
-**Divergence:** This is domain-specific to this codebase's data structures, but the principle (use helper functions) is universal.
-
-**Recommendation:** ✅ **Keep** - Domain-specific but follows universal abstraction principles.
 
 ---
 
@@ -2278,35 +1932,18 @@ When reviewing conditionals, check for:
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "Error Handling Patterns" → "Simplify Complex Conditionals When All Branches Converge" for the consolidated pattern
-- See `lib/config.sh:696-713` for simplified log path computation
+- See `lib/config/config_loading.sh` (`compute_log_file_path()`) for simplified log path computation
 - **Update 2026-01-02**: Further simplified by removing unnecessary `expected_log_file` intermediate variable and redundant `dirname` call. The original code computed `expected_log_file` just to compare it, when direct directory comparison is clearer. Also removed unreachable error handling for empty `dirname` result (dirname always returns a value, even if it's `.`).
-- See `lib/state.sh:74-80` for simplified logging directory creation failure handling
+- See `lib/state/state_init.sh` for simplified logging directory creation failure handling
 - Always verify behavior is equivalent after simplification
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Code Simplification:** Extracting common operations reduces complexity
-- **Refactoring:** This is a standard refactoring pattern
-- **Readability:** Simpler code is easier to understand and maintain
-
-**References:**
-- [Refactoring by Martin Fowler](https://refactoring.com/) - "Extract Method" and simplification patterns
-- [Clean Code by Robert C. Martin](https://www.amazon.com/Clean-Code-Handbook-Software-Craftsmanship/dp/0132350882) - Code simplification
-- [The Art of Readable Code](https://www.amazon.com/Art-Readable-Code-Practical-Techniques/dp/0596802293) - Simplifying conditionals
-
-**Divergence:** None - This is a standard refactoring pattern.
-
-**Recommendation:** ✅ **Keep** - Standard refactoring best practice.
 
 ---
 
 ## 24. Distinguish Between Script Execution Success and Recovery Success
 
 **Impact Level:** Critical  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
@@ -2344,31 +1981,16 @@ fi
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "Error Handling Patterns" → "Distinguish Between Script Execution Success and Recovery Success" for the consolidated pattern
-- See `lib/recovery.sh:monitor_location()` lines 1514-1523 for implementation
+- See `lib/recovery/recovery_orchestration.sh:monitor_location()` for implementation
 - Recovery failures are logged via `handle_error()` and `log_message()`
 
-### Best Practices Comparison
-
-**Alignment:** ⚠️ **Domain-Specific (Justified)**
-
-**Best Practice Support:**
-- **Exit Code Semantics:** Exit codes should reflect script execution, not operational outcomes
-- **Monitoring:** Distinguishing execution vs. operational success helps monitoring systems
-
-**References:**
-- [Exit Codes](https://tldp.org/LDP/abs/html/exitcodes.html) - Exit code semantics
-- [Monitoring Best Practices](https://sre.google/books/) - Distinguishing execution from operational success
-
-**Divergence:** This is domain-specific to monitoring/automation scripts, but the principle (clear exit code semantics) is universal.
-
-**Recommendation:** ✅ **Keep** - Domain-specific but justified for monitoring scripts.
 
 ---
 
 ## 25. Always Re-Check Critical State Instead of Relying on Cached Values
 
 **Impact Level:** Critical  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
@@ -2415,39 +2037,22 @@ fi
 
 ### Related Patterns
 - See `CODE_PATTERNS.md` section "State Management Patterns" → "Always Re-Check Critical State Instead of Relying on Cached Values" for the consolidated pattern
-- See `lib/recovery.sh:monitor_location()` lines 1433-1466 for implementation
+- See `lib/recovery/recovery_orchestration.sh:monitor_location()` for implementation
 - Network partition state is checked in `vpn-monitor.sh` at script start, but recovery code always re-checks
 - Failure count increments before partition check to ensure accurate tracking even when recovery is skipped
 - Cached state (`get_network_partition_state()`) is used only for logging state transitions, not for decision-making
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Cache Invalidation:** Cached values can become stale
-- **TOCTOU:** Similar to Lesson 15, state can change between check and use
-- **Defensive Programming:** Re-checking critical state prevents stale data bugs
-
-**References:**
-- [Designing Data-Intensive Applications](https://www.amazon.com/Designing-Data-Intensive-Applications-Reliable-Maintainable/dp/1449373321) - Cache invalidation and consistency
-- [Operating System Concepts](https://www.amazon.com/Operating-System-Concepts-Abraham-Silberschatz/dp/1118063333) - TOCTOU patterns
-- See Lesson 15 references for TOCTOU
-
-**Divergence:** None - This aligns with cache consistency and TOCTOU principles.
-
-**Recommendation:** ✅ **Keep** - Important for state consistency.
 
 ---
 
 ## 26. Handle Hash Collisions in Anonymization Functions
 
 **Impact Level:** Critical  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
-The `anonymize_location()` function in `scripts/anonymize-logs.sh` used hash-based mapping to anonymize location names:
+The `anonymize_location()` function in `scripts/anonymize/anonymize-logs.sh` used hash-based mapping to anonymize location names:
 - Hash function: `hash_string()` creates deterministic hash from location name
 - Mapping: `hash % ${#CITY_NAMES[@]}` selects city name from array
 - **Issue:** Multiple different location names can hash to the same city index, causing collisions
@@ -2532,7 +2137,7 @@ anonymize_location() {
 - Ensure mapping remains deterministic (same input → same output) within a single run
 
 ### Related Patterns
-- See `scripts/anonymize-logs.sh` lines 312-325 for implementation
+- See `scripts/anonymize/anonymize-logs.sh` lines 312-325 for implementation
 - Hash-based mapping is used for both IP and location anonymization
 - IP anonymization doesn't have collision issues (maps to 10.x.x.x range with 256^3 possible values)
 - Location anonymization needed collision resolution (maps to 50 city names)
@@ -2544,30 +2149,13 @@ anonymize_location() {
 - **Performance:** Linear probing is O(n) worst case, but acceptable for typical use (fewer than 50 locations)
 - **Alternative approaches:** Could use perfect hashing or larger city name array, but current approach is pragmatic and sufficient
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Hash Table Design:** Collision resolution is fundamental to hash table implementation
-- **Data Structures:** Hash collisions are inevitable when mapping many inputs to fewer outputs
-- **Algorithm Design:** Linear probing and chaining are standard collision resolution techniques
-
-**References:**
-- [Introduction to Algorithms (CLRS)](https://www.amazon.com/Introduction-Algorithms-3rd-MIT-Press/dp/0262033844) - Hash tables and collision resolution
-- [Data Structures and Algorithms in Java](https://www.amazon.com/Data-Structures-Algorithms-Java-6th/dp/1118771338) - Hash collision handling
-- [Hash Table](https://en.wikipedia.org/wiki/Hash_table) - Collision resolution techniques
-
-**Divergence:** None - This is fundamental computer science.
-
-**Recommendation:** ✅ **Keep** - Essential for correct hash-based algorithms.
 
 ---
 
 ## 27. Parse All Selectors When Interacting with Kernel Interfaces
 
 **Impact Level:** Important  
-**Applicability:** Domain-Specific  
+**Applicability:** Project-Specific  
 **Actionability:** High
 
 ### Problem
@@ -2684,8 +2272,8 @@ parse_xfrm_sa() {
 - Document which attributes are selectors vs. metadata
 
 ### Related Patterns
-- See `lib/recovery.sh:attempt_xfrm_recovery()` for mark selector parsing implementation
-- See `analyze/LOG_ANALYSIS_ISSUES.md` for root cause analysis
+- See `lib/recovery/xfrm_recovery.sh:attempt_xfrm_recovery()` for mark selector parsing implementation
+- SA **deduplication** must use composite keys (src+dst+SPI, not src+dst alone) — summary item **30**; implementation: `lib/detection/xfrm_detection.sh:deduplicate_sa_blocks()`; pattern: `CODE_PATTERNS.md` → "Extract Duplicate Awk Scripts to Helper Functions"
 - Kernel interfaces that use selectors: xfrm (SAs, policies), netlink (routes, addresses), iproute2 (various)
 - Error code ESRCH (No such process) often means "selector mismatch" not "object doesn't exist"
 
@@ -2716,39 +2304,30 @@ fi
 - ✅ Test backward compatibility (SAs without marks)
 - ✅ Test mixed scenarios (some SAs with mark, some without)
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **API Completeness:** When optional attributes are present, they become part of the object identity
-- **System Programming:** Kernel interfaces require complete selectors for operations
-- **Error Handling:** Missing selectors cause misleading errors
-
-**References:**
-- [Linux Network Programming](https://www.amazon.com/Linux-Network-Programming-Development-Interfaces/dp/0130091151) - Kernel interface programming
-- [Understanding the Linux Kernel](https://www.amazon.com/Understanding-Linux-Kernel-Third-Edition/dp/0596005652) - Kernel interface design
-- [iproute2 Documentation](https://man7.org/linux/man-pages/man8/ip.8.html) - Selector requirements
-
-**Divergence:** None - This is system programming best practice.
-
-**Recommendation:** ✅ **Keep** - Critical for kernel interface programming.
 
 ---
 
-## 28. Avoid Over-Engineering Edge Case Protections
+## 28. Avoid Over-Engineering Edge Case Protections and Theoretical Fallbacks
 
 **Impact Level:** Important  
-**Applicability:** Universal  
+**Applicability:** Architecture/Design  
 **Actionability:** Medium
 
-### Problem
+### Problem (Policy deletion safeguard)
 Added a safeguard to prevent policy deletion when `peer_ip` matched `LOCAL_UDM_IP`, based on theoretical concern about misconfiguration.
 
+### Problem (Module sourcing fallbacks, 2026-01-18)
+The codebase also included a centralized fallback system (`lib/fallbacks.sh`) that provided fallback implementations when core modules failed to source. This system:
+- Required maintaining two implementations of the same functions (main + fallback)
+- Added complexity to module sourcing (9+ files had fallback logic)
+- Addressed theoretical edge cases (file corruption, syntax errors) that are extremely unlikely in production
+- Created maintenance burden (keeping implementations in sync)
+
 ### Impact
-- Added unnecessary complexity for an edge case that shouldn't happen
+- Added unnecessary complexity for edge cases that shouldn't happen
 - Increased code maintenance burden
-- Added a test case for a scenario that wouldn't occur in normal operation
+- Added test cases for scenarios that wouldn't occur in normal operation
+- **Fallbacks:** Two implementations to keep in sync (~289 lines of fallback code); cognitive load for developers; risk of drift between main and fallback implementations
 
 ### Root Cause
 Over-engineering based on theoretical concerns rather than practical risk assessment:
@@ -2757,70 +2336,67 @@ Over-engineering based on theoretical concerns rather than practical risk assess
 - These should never match in normal operation
 - If misconfigured, VPN wouldn't work anyway
 - Existing safeguards (fixed-string matching, exact IP match, scoped deletion) are sufficient
+- If `common.sh` can't be sourced, the application is broken anyway — fail fast is better than silent degradation
 
 ### Solution
-Removed the safeguard after pragmatic review:
-- Existing protections are sufficient
-- Edge case is extremely unlikely
-- If it happens, it would be caught by testing/deployment
+Removed the safeguard and the fallback system after pragmatic review:
+- Existing protections are sufficient for policy deletion
+- Edge cases are extremely unlikely and would be caught by testing/deployment
 - Code is simpler and more maintainable
+- **`lib/fallbacks.sh` removed** — modules source dependencies directly and fail fast
 
 ### Lesson
-**Don't add safeguards for edge cases that:**
+**Don't add safeguards or fallbacks for edge cases that:**
 1. Are extremely unlikely to occur
 2. Would be caught by normal testing/deployment
 3. Are protected by existing safeguards
 4. Add complexity without significant benefit
 
-**When to add safeguards:**
-- Realistic scenarios that could occur in production
+**When to add safeguards or fallbacks:**
+- Realistic scenarios that could occur in production (e.g., xfrm → ipsec detection fallback)
 - Scenarios that could cause significant harm if not prevented
 - Scenarios that existing safeguards don't cover
+- Optional features or command availability checks — not core module sourcing
 
 ### Pattern to Follow
 ```bash
 # ✅ GOOD: Trust existing safeguards when they're sufficient
 # peer_ip is validated, scoped deletion uses fixed-string matching
-# No need for additional edge case protection
 ip xfrm policy delete dst "$peer_ip" dir "$policy_dir"
+
+# ✅ GOOD: Direct sourcing, fail fast
+source "${LIB_DIR}/common.sh"
 
 # ❌ BAD: Adding unnecessary safeguard for theoretical edge case
 if [[ "$peer_ip" == "$LOCAL_UDM_IP" ]]; then
-    # Skip deletion - but this shouldn't happen anyway
     return
 fi
+
+# ❌ BAD: Over-engineered fallback when core module fails to source
+source "${LIB_DIR}/common.sh" 2>/dev/null || {
+    source "${LIB_DIR}/fallbacks.sh" 2>/dev/null && define_common_fallbacks
+}
 ```
 
+### When Fallbacks Are Appropriate
+- **Real-world alternatives:** Multiple ways to accomplish the same goal (e.g., xfrm vs ipsec)
+- **Optional features:** Functionality can be disabled if dependencies are missing
+- **Command availability:** Optional commands that enhance but don't require functionality
+
+### When Fallbacks Are Over-Engineering
+- **Core dependencies:** Module is essential for application operation
+- **Theoretical failures:** File corruption, syntax errors — extremely unlikely in production
+- **Silent degradation:** Fallback masks real problems
+
 ### Systematic Application
-- Before adding edge case protections, assess:
-  1. How likely is this scenario?
-  2. Would existing safeguards prevent it?
-  3. What's the actual risk if it occurs?
-  4. Does the protection add significant value?
+- Before adding edge case protections, assess likelihood, existing safeguards, actual risk, and value
 - Prefer simpler code with existing safeguards over complex code with theoretical protections
 - Document decisions to remove unnecessary safeguards
 
 ### References
-- Implementation: `lib/recovery.sh:1055-1171` (policy deletion without LOCAL_UDM_IP safeguard)
-- Safety analysis: `POLICY_DELETION_SAFETY.md` (updated to reflect removal)
+- Implementation: `lib/recovery/xfrm_recovery.sh:delete_xfrm_policies()` (policy deletion without LOCAL_UDM_IP safeguard)
+- Fallback removal: `lib/fallbacks.sh` deleted; aggregate modules (`lib/recovery.sh`, `lib/state.sh`, etc.) source `lib/*/` modules directly
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **YAGNI (You Aren't Gonna Need It):** Don't add features until needed
-- **Pragmatic Programming:** Balance between protection and complexity
-- **KISS (Keep It Simple, Stupid):** Simpler code is better
-
-**References:**
-- [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) - YAGNI principle
-- [Extreme Programming Explained](https://www.amazon.com/Extreme-Programming-Explained-Embrace-Change/dp/0321278658) - YAGNI and simplicity
-- [Clean Code by Robert C. Martin](https://www.amazon.com/Clean-Code-Handbook-Software-Craftsmanship/dp/0132350882) - Simplicity over complexity
-
-**Divergence:** None - This aligns with YAGNI and pragmatic programming.
-
-**Recommendation:** ✅ **Keep** - Important for maintaining code simplicity.
 
 ---
 
@@ -2897,104 +2473,14 @@ log_message "INFO" "$location_name" "Surgical cleanup completed for $location_na
 - Verify terminology matches actual operation, not just function intent
 
 ### References
-- Implementation: `lib/recovery.sh:1793,1803` (changed "Surgical cleanup completed" to "Recovery completed" for ipsec fallback)
+- Implementation: `lib/recovery/ipsec_recovery.sh` (changed "Surgical cleanup completed" to "Recovery completed" for ipsec fallback)
 - Test update: `tests/test_recovery_tier2.sh:602` (updated assertion for ipsec fallback path)
 - Log analysis: `analyze-logs.sh:363` (updated pattern matching for new message format)
 
-### Best Practices Comparison
-
-**Alignment:** ✅ **Aligns with best practices**
-
-**Best Practice Support:**
-- **Observability:** Accurate logs are essential for debugging and monitoring
-- **Logging Best Practices:** Logs must truthfully represent what happened
-- **Operational Excellence:** Misleading logs make operations difficult
-
-**References:**
-- [Observability Engineering](https://www.oreilly.com/library/view/observability-engineering/9781492076438/) - Accurate logging
-- [The Art of Monitoring](https://www.artofmonitoring.com/) - Logging best practices
-- [Site Reliability Engineering](https://sre.google/books/) - Operational logging
-
-**Divergence:** None - This is fundamental logging best practice.
-
-**Recommendation:** ✅ **Keep** - Essential for effective observability.
 
 ---
 
-**Note:** Lessons 30-33 (testing-specific mock and fixture patterns) have been moved to `TEST_PATTERNS.md` where they belong with other testing patterns. See `TEST_PATTERNS.md` section 5 (Mock Setup and Cleanup) for:
-- Lesson 30: Mock Command Handling: Always Handle All Command Variants
-- Lesson 31: When Refactoring Helper Functions, Maintain Backward Compatibility or Update All Callers
-- Lesson 32: Centralize Test Data to Improve Maintainability
-- Lesson 33: Error Handling Functions Should Be Defensive with Invalid Input
-- Lesson 33: Fixtures Can Export Helper Functions for Dynamic Test Behavior
-- Lesson 34: Escape Variables in Heredocs When Creating Mock Scripts
-- Lesson 35: Mock Commands Must Handle Command Availability Checks
-- Lesson 36: Use Standalone `if` Statements in `additional_handlers` for Mock Helpers
-
----
-
-## Lesson 37: Avoid Over-Engineering for Theoretical Edge Cases
-
-**Impact Level:** Medium  
-**Applicability:** Architecture/Design  
-**Actionability:** High  
-**Date:** 2026-01-18
-
-### Problem
-The codebase included a centralized fallback system (`lib/fallbacks.sh`) that provided fallback implementations when core modules failed to source. This system:
-- Required maintaining two implementations of the same functions (main + fallback)
-- Added complexity to module sourcing (9+ files had fallback logic)
-- Addressed theoretical edge cases (file corruption, syntax errors) that are extremely unlikely in production
-- Created maintenance burden (keeping implementations in sync)
-
-### Impact
-- **Maintenance Burden:** Two implementations to keep in sync (289 lines of fallback code)
-- **Complexity:** Complex fallback sourcing patterns in every module
-- **Cognitive Load:** Developers need to understand both main and fallback implementations
-- **Risk:** Fallback implementations could drift from main implementations
-
-### Lesson
-**Don't over-engineer for theoretical edge cases.** If a dependency can't be sourced in production, the application is broken anyway. Fail fast is better than silent degradation.
-
-**When to use fallbacks:**
-- ✅ **Good:** Fallback to alternative detection method (xfrm → ipsec) - real-world scenario
-- ✅ **Good:** Fallback command availability checks (command -v → system directories) - real-world scenario
-- ❌ **Bad:** Fallback when core modules fail to source - theoretical edge case
-
-**Pragmatic approach:**
-- If `common.sh` can't be sourced, the app is broken - fail immediately
-- Installation scripts should ensure dependencies exist, not rely on fallbacks
-- Tests can source real modules, don't need fallbacks
-
-### Pattern to Follow
-```bash
-# ✅ GOOD: Direct sourcing, fail fast
-source "${LIB_DIR}/common.sh"
-
-# ❌ BAD: Over-engineered fallback
-source "${LIB_DIR}/common.sh" 2>/dev/null || {
-    if [[ -n "${LIB_DIR:-}" ]] && [[ -f "${LIB_DIR}/fallbacks.sh" ]] && [[ -r "${LIB_DIR}/fallbacks.sh" ]]; then
-        source "${LIB_DIR}/fallbacks.sh" 2>/dev/null && define_common_fallbacks
-    fi
-}
-```
-
-### When Fallbacks Are Appropriate
-- **Real-world alternatives:** When you have multiple ways to accomplish the same goal (e.g., xfrm vs ipsec)
-- **Optional features:** When functionality can be disabled if dependencies are missing
-- **Command availability:** When checking for optional commands that enhance but don't require functionality
-
-### When Fallbacks Are Over-Engineering
-- **Core dependencies:** When the module is essential for application operation
-- **Theoretical failures:** When the failure scenario is extremely unlikely (file corruption, syntax errors)
-- **Silent degradation:** When fallback provides minimal functionality that masks real problems
-
-### References
-- YAGNI Principle: "You Aren't Gonna Need It"
-- Fail Fast Principle: Better to fail immediately with clear error than degrade silently
-- Pragmatic Programming: Balance between robustness and simplicity
-
-**Recommendation:** ✅ **Keep** - Important lesson about avoiding over-engineering.
+**Note:** Testing-specific mock and fixture patterns are documented in `docs/testing/TEST_PATTERNS.md` section 6 (Mock Setup and Cleanup), including mock command variants, test data centralization, and helper backward compatibility.
 
 ---
 
@@ -3004,10 +2490,10 @@ These lessons should be applied systematically in future development and code re
 
 **Note:** Many of these lessons have been consolidated into actionable patterns in `CODE_PATTERNS.md`. For current coding patterns and best practices, refer to `CODE_PATTERNS.md`. This document preserves the historical context of how patterns were discovered.
 
-**Assessment:** For a pragmatic evaluation of this document's value, recommendations for improvement, and categorization of lessons, see `CODE_REVIEW_LESSONS_LEARNED_ASSESSMENT.md`.
+**Sections 1–29** (plus **20a**, **21a**) are full write-ups above. **Items 30–49** below are summary-only; bash gotchas **39–41**, **45**, **47–49** → [BASH_CODING_GUIDE.md](BASH_CODING_GUIDE.md#review-discovered-bash-gotchas); **42**, **46** → `CODE_PATTERNS.md` (path resolution, SSH ControlMaster).
 
 1. **Always use abstraction layers consistently** - Don't construct paths directly, use abstraction functions
-2. **Always use validation functions instead of inline regex** - Validation functions provide consistent, secure validation
+2. **Always use validation functions instead of inline regex** - Validation functions provide consistent, secure validation (exception: trusted structured output — see `CODE_PATTERNS.md` XFRM regex helpers)
 3. **Verify function signatures match calls** - Check argument counts and types before calling functions
 4. **Remove debug code, don't just comment it** - Commented code adds confusion and maintenance burden
 5. **Verify findings before documenting** - Confirm issues exist before documenting them
@@ -3022,21 +2508,24 @@ These lessons should be applied systematically in future development and code re
 14. **Track error state when functions log but don't exit** - Return error codes even when logging errors
 15. **Handle race conditions in process management operations** - Check process state after operations
 16. **Don't log success when operations fail** - Only log success when operation actually succeeds
+17. **Always sort timestamps when finding min/max values** - Unsorted timestamp lists produce wrong min/max results
 18. **Always validate timestamp arithmetic to prevent overflow/underflow** - Use safe timestamp functions for all timestamp calculations
 19. **Always validate arithmetic operations and clamp results** - Validate inputs and clamp results to expected ranges
 20. **Always preserve exit codes in cleanup functions** - Capture and preserve main function's exit code in EXIT trap handlers
+20a. **Wrapper/cron scripts: don't swallow child exit codes** - Log non-zero child exits instead of `|| true` without recording failure
 21. **Trap cleanup functions must handle unset variables with `set -u`** - Use default value expansion in cleanup functions
+21a. **Chain EXIT traps in test helpers** - When a helper may run multiple times, chain traps instead of overwriting
 22. **Always extract external IP from LOCATIONS using helper function** - LOCATIONS array stores delimited strings, not just IPs
 23. **Simplify complex conditionals when all branches converge** - Extract common operations outside conditionals
 24. **Distinguish between script execution success and recovery success** - Script execution success ≠ Operational success
 25. **Always re-check critical state instead of relying on cached values** - Cached state can become stale, especially when state changes can occur between checks
 26. **Handle hash collisions in anonymization functions** - When using hash-based mapping to ensure uniqueness, always implement collision resolution. Hash collisions are inevitable when mapping many inputs to fewer outputs. Track used values and implement linear probing or suffix appending to handle collisions and exhaustion.
 27. **Parse all selectors when interacting with kernel interfaces** - When parsing structured output from kernel interfaces (netlink, xfrm, iproute2), parse ALL attributes that could be selectors, not just the required ones. Optional attributes become required selectors when present. Missing selectors cause operations to fail with "No such process" errors even when the object exists. Include all parsed selectors in operations (get, delete, modify) to ensure successful matching.
-28. **Avoid over-engineering edge case protections** - Don't add safeguards for edge cases that are extremely unlikely, would be caught by testing, are protected by existing safeguards, or add complexity without significant benefit
+28. **Avoid over-engineering edge case protections and theoretical fallbacks** - Don't add safeguards or core-module fallbacks for edge cases that are extremely unlikely, would be caught by testing, are protected by existing safeguards, or add complexity without significant benefit (includes removal of `lib/fallbacks.sh`)
 29. **Log messages must accurately reflect the operation performed** - Use different terminology for different code paths when behavior differs, include context in messages, match terminology to actual behavior not function name
 30. **Include all identifying attributes in deduplication keys** - When deduplicating structured data (e.g., Security Associations), use composite keys that include all identifying attributes, not just a subset. Multiple objects can share some attributes (e.g., same src/dst IPs) but differ in others (e.g., SPI values). Deduplication based on partial keys will incorrectly treat unique objects as duplicates. Example: SA deduplication must use src+dst+SPI, not just src+dst, because multiple SAs can exist for the same peer IP with different SPI values during rekey transitions or mixed configurations.
 
-31. **Test helpers must be module-aware when decomposing large files** - When decomposing large files into modules, test helpers that search for function definitions need to be updated to search module files, not just the main compatibility layer file. The `source_function()` helper must check module files first, then fall back to the main file. This pattern ensures tests continue to work after decomposition while maintaining backward compatibility. Example: When `lib/state.sh` was decomposed into `lib/state/*.sh` modules, `source_function()` in `test_helper.bash` needed updates to search module files for function definitions. Same pattern applies to `lib/config.sh` (decomposed into `lib/config/*.sh` modules) and `lib/detection.sh` (decomposed into `lib/detection/*.sh` modules).
+31. **Test helpers must be module-aware when decomposing large files** - When decomposing large files into modules, test helpers that search for function definitions need to be updated to search module files, not just the main aggregate entry file. The `source_function()` helper must check module files first, then fall back to the main file. This pattern ensures tests continue to work after decomposition. Example: When `lib/state.sh` was decomposed into `lib/state/*.sh` modules, `source_function()` in `test_helper.bash` needed updates to search module files for function definitions. Same pattern applies to `lib/config.sh` (decomposed into `lib/config/*.sh` modules) and `lib/detection.sh` (decomposed into `lib/detection/*.sh` modules).
 
 32. **Centralize test data to improve maintainability** - Extract embedded test data (mock outputs, expected values, configuration templates) from test files into a centralized `tests/data/` directory structure. Create generator functions for parameterized data patterns. This centralizes maintenance (changes in one place), ensures consistency (all tests use same format), improves discoverability (easier to find and reuse), and serves as documentation of test data patterns. Use structured bash format (functions and variables) for consistency with the codebase. Example: Created `tests/data/` with `mock_outputs/`, `configs/`, and `expected_values/` subdirectories, with generator functions in `helpers/test_data.bash` for xfrm state, ipsec status, and config templates.
 
@@ -3057,3 +2546,28 @@ These lessons should be applied systematically in future development and code re
 40. **Awk has no built-in ceil(); `-int(-x)` is wrong** - In awk, `int()` truncates toward zero (e.g. `int(-0.6)` is 0), so the common C-style ceiling trick `-int(-x)` gives 0 for `x=0.6` instead of 1. For ceiling of a positive value use: `(v==int(v)) ? int(v) : int(v)+1`. Example: Ping threshold in `lib/detection/ping_detection.sh` was changed from `int(x + 0.999)` to this explicit ceiling to avoid a magic constant and to be correct in awk.
 
 41. **Pipeline exit code is the last command's** - In a pipeline `cmd1 | cmd2`, the pipeline's exit code is `cmd2`'s. If you need to act on `cmd1`'s success/failure (e.g. avoid masking `cmd1` failure when `cmd2` succeeds), run `cmd1` first, capture its output and exit code, then run `cmd2` on the captured output only when `cmd1` succeeded. Use `|| true` on `cmd2` when its non-zero exit (e.g. grep no match) is expected and the script uses `set -e`. Example: `lib/recovery/xfrm_recovery.sh` pre-delete diagnostic now runs `ip xfrm state` then greps its output so ip failures are not masked.
+
+42. **Path resolution breaks when moving scripts to subdirectories** - When a script uses `$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)` to find the repo root, moving the script one level deeper (e.g. from `scripts/` to `manage/`) changes the result: `dirname/..` becomes the parent of the script's directory, not the repo root. **After moving scripts, audit all path resolution**: update `REPO_ROOT` to go up the correct number of levels (`../..` for scripts in `manage/`), and replace any `dirname/..` patterns with `${REPO_ROOT}` or equivalent. Prefer using a single `REPO_ROOT` variable set at script start over repeating `dirname/..` in multiple places. Example: `manage/deploy-to-udm.sh` had `resolve_bind_ip_from_config()` using `$(dirname "${BASH_SOURCE[0]}")/..` which pointed to `scripts/` instead of repo root after the move; fixed to use `${REPO_ROOT}/vpn-monitor.conf`.
+
+43. **When removing a script, remove or skip its tests and update all doc references** - If a script is deleted (e.g. `scripts/migrate-config-to-locations.sh`), its test file (e.g. `tests/test_migration.sh`) will fail with "Command not found" (exit 127), and any docs that tell users to run that script become broken. **Remove or skip the dedicated test file** so the suite does not run tests against a non-existent script. **Audit and update or remove references** in install.sh, config templates, README, QUICK_START, TROUBLESHOOTING, deployment checklists, ADRs, and test docs (RELEVANT_TESTS.md, BATS_GUIDE.md, tests/README.md). Leave CHANGELOG/ADR historical mentions as-is; user-facing "how to" text should not point at the missing script. Example: C4 fix removed migrate-config references from install.sh and vpn-monitor.conf; test_migration.sh was removed and test docs updated; remaining user-facing doc references are in FUTURE.md.
+
+44. **Isolate mutable process state in tests with save + restore + EXIT trap** - When tests modify global process state (e.g. PATH for mock commands), that state can leak to later tests if an assertion fails before explicit cleanup runs. **Save the original value in setup** (e.g. `ORIGINAL_PATH="${PATH}"`), **restore it in teardown** so normal runs are isolated, and **also register an EXIT trap** in setup that restores the value so cleanup runs even when the test fails or teardown is overridden. Make add/remove helpers idempotent (e.g. don't duplicate PATH entries on double-call) and have remove restore from the saved value when available so cleanup is complete. Example: C5 fix in `test_helper.bash`—`standard_setup()` saves `ORIGINAL_PATH` and sets `trap '... export PATH="$ORIGINAL_PATH"' EXIT`; `remove_mock_from_path()` restores from `ORIGINAL_PATH` when set; `add_mock_to_path()` only prepends if `TEST_DIR` is not already at the front of PATH.
+
+45. **Use arithmetic context for numeric comparison when value may be non-numeric** - When comparing a value from command substitution (e.g. `calculate_duration` output) with `[[ -gt ]]`, non-numeric output causes the comparison to fail silently (bash does not enter the then-branch). Prefer `(( value > limit ))`: in arithmetic context, non-numeric values are treated as 0, so behavior is deterministic (e.g. "not stale" when age is invalid). Example: `lib/lockfile.sh` `check_lockfile_stale()` changed from `[[ "$lockfile_age" -gt "$LOCKFILE_TIMEOUT" ]]` to `((lockfile_age > LOCKFILE_TIMEOUT))`.
+
+46. **`sshpass` + `ssh -f` = hang; use `true` + `ControlPersist` instead** - `sshpass` creates a pseudo-terminal (pty) and waits for EOF. `ssh -f` forks to background but the child keeps the pty slave fd open, so sshpass blocks forever. The fix is `ssh ... true` with `ControlPersist=60`: ssh runs `true`, exits, sshpass sees EOF cleanly, and ControlPersist keeps the socket alive via OpenSSH-managed background process. Additionally: (a) `set -e` kills the script if auth fails — use `|| auth_rc=$?` to capture the exit code, (b) EXIT traps need `set +e` at the start to prevent mid-cleanup abort, (c) `mktemp -d` + `chmod 700` prevents symlink attacks on socket paths, (d) clean up temp dir explicitly in failure path before setting `CONTROL_SOCKET=""` — the EXIT trap won't do it if the variable is empty. Example: `manage/deploy-to-udm.sh` `setup_control_master()` — see `CODE_PATTERNS.md` "SSH Connection Management Patterns" for the consolidated pattern.
+
+47. **Do not swallow sourcing failures in test helpers** - When a test helper sources production modules (e.g. `source_function()` sourcing `lib/constants.sh`, `lib/common.sh`, etc.), do **not** use `2>/dev/null || true` or `|| true` on the `source` command. Swallowing the exit code causes tests that fail to load the function under test to pass vacuously (the function was never defined, so assertions never run or run on stale definitions). Let sourcing failures propagate so the test fails with a clear error. Example: Removed `|| true` from all `source "${LIB_DIR}/...` calls inside `source_function()` in `tests/test_helper.bash` so that module load failures surface as test failures.
+
+48. **Do not strip `#` from config RHS before quote-aware parsing** - Using `${assignment%%#*}` (or any “remove longest `#…` suffix” on the raw text after `=`) runs **before** quoted values are interpreted, so a valid line like `VAR="vpn#1.example.com"` is truncated to `"vpn` and fails as an unclosed quote; unquoted `VAR=host#1` could become `host` without error. **Handle comments inside `parse_quoted_value`**: for quoted strings, allow only whitespace and `#…` after the closing quote; for unquoted tokens, allow an optional trailing comment only as `token` + whitespace + `#` + rest (a `#` inside the token requires quoting). Example: `lib/config/config_loading.sh` `parse_assignment` passes the full RHS to `parse_quoted_value`; comment rules live there.
+
+49. **`set -e` + `[[ ]] &&` inside sourced library functions** - Library modules sourced by `set -euo pipefail` scripts must not use `[[ condition ]] && command` when `condition` is often false (e.g. optional color init when `common.sh` already set `RED`, or `manage_log_verbose` when verbose is off). A failed `[[` as the last command in a function returns non-zero and can abort the caller. Use `if [[ condition ]]; then command; fi` instead. Same applies to `manage_init_terminal_colors()` — discovered when consolidating SSH helpers into `manage/lib/ssh_control.sh`. Related: entry scripts such as `check-config.sh` must **not** re-assign `RED`/`GREEN`/`YELLOW`/`BLUE`/`NC` after sourcing libs that pull in `common.sh` (those are `readonly`); re-assignment aborts under `set -e` even though a review may look like “colors are missing.”
+50. **Interactive fleet defaults defeat automation** - Batch deploy that defaults to interactive `tail -f` plus a y/n registry prompt will hang acceptance/CI and can leave the deploy registry empty (false drift later). Prefer non-interactive batch defaults (`SKIP_TAIL=1`, auto-record) with an explicit opt-in for babysitting (`--tail-follow`). Keep a one-shot `tail -n N` snapshot after install so operators still see recent log lines without blocking the fleet loop. Example: `deploy-to-udms.sh` (2026-07-19).
+
+51. **Document install path vs fleet-deploy path separately for state** - “Upgrade preserves X” is ambiguous when operators have both on-box `install.sh` (state often kept) and fleet `deploy-to-udms.sh` (uninstall with `--remove-state` by default). Say which path you mean. Fleet deploy that wipes `operating_mode` then reinstalls will re-apply the **install default** (now `observe-only`), which is correct for stage-1 but surprises operators who expected preserve-mode language. Example: prove-control-plane CHANGELOG / acceptance docs (2026-07-19).
+
+52. **Shared stop helpers before destructive uninstall** - Long-running helpers (monitor wrapper) can keep executing after cron is removed if uninstall only deletes files. Stop processes that hold PID/lock files under `STATE_DIR` **before** removing the install tree; share the helper between the control CLI and uninstall so behavior does not drift. Example: `lib/control/wrapper_control.sh` + `uninstall.sh` (2026-07-19).
+
+53. **Package/install must ship sibling libs with CLI scripts** - Relocating or listing entry scripts (e.g. `manage/deploy-to-udm.sh`) without their sourced helpers (`manage/lib/ssh_control.sh`) produces a zip that looks complete but fails at runtime when sourced. Treat controller helpers as a module directory in `prepare_install_package.sh` (`MODULE_DIRS`) and copy them in `install.sh` alongside the CLIs. Example: promote-manage-to-top-level review (2026-07-19).
+
+

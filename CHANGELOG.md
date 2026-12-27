@@ -2,7 +2,88 @@
 
 All notable changes to the UDM VPN Monitor project will be documented in this file.
 
-## [Unreleased]
+## Unreleased
+
+### Fixed
+- **Location scan starvation**: `process_locations()` sorts location names and rotates the start index via `${STATE_DIR}/location_scan_offset` (advanced at the start of each run) so slow or incomplete cycles do not always re-check the same first locations.
+
+### Added
+- **Management server user guide**: `docs/MANAGEMENT_SERVER.md` for the Bash fleet control plane under `manage/` (deploy, status, remote control, config pull/push, logs, uninstall). Linked from README and the control-plane acceptance checklist.
+- **Indefinite pause**: `vpn-monitor-control.sh pause` without `--until` pauses until an explicit `start`, `observe-only`, or `stop` (`paused_until=0`). Timed `--until` pause is unchanged (expired timed pause still auto-resumes to `running`).
+- **Shared wrapper stop**: `lib/control/wrapper_control.sh` (`stop_monitor_wrapper`) used by `vpn-monitor-control.sh` and `uninstall.sh` so fleet deploy/uninstall stops a live monitor wrapper before deleting the install tree.
+- **CI / Release install packages**: GitHub Actions builds `udm-vpn-monitor.zip` and `udm-vpn-monitor.tar.gz` (workflow `build-package.yml` uploads the `udm-vpn-monitor-packages` artifact on push/PR; `release.yml` attaches both to GitHub Releases on `v*` tags).
+- **Location scan offset state**: `${STATE_DIR}/location_scan_offset` for round-robin location check order across monitor runs (see `docs/reference/STATE_SYSTEM.md`).
+
+### Changed
+- **BREAKING (fleet controller path):** Move `scripts/manage/` → top-level `manage/`. Update operator commands and local wrappers from `./scripts/manage/...` to `./manage/...` (e.g. `./manage/deploy-to-udms.sh`, `./manage/control-remote-udm.sh`). No fleet CLI behavior change; `scripts/` remains for repo/dev tooling only. On-box `install.sh` installs the full `manage/` tree (including `lib/` and status/config/uninstall tools) and removes leftover `$INSTALL_DIR/scripts/manage/` if present; full uninstall still removes the whole install tree. Install packages include `manage/lib/` so extracted zip/tar controller scripts can source their helpers.
+- **BREAKING (safe-by-default operating mode):** Fresh installs and a missing `state/operating_mode` file now default to `observe-only` (detection and logging only; no recovery) instead of `running`. Use `vpn-monitor-control.sh start` (or `manage/control-remote-udm.sh … start`) to enable recovery. On-box install/upgrade leaves an existing `operating_mode` file unchanged; **fleet deploy** (uninstall → install with default `--remove-state`) resets mode to `observe-only`. Keepalive is unchanged by observe-only. Acceptance checklist: `docs/scripts/CONTROL_PLANE_ACCEPTANCE.md` (fleet deploy skips interactive tail by default; avoid `start` while clearing pause during stage-1).
+- **Fleet deploy default**: `deploy-to-udms.sh` defaults to non-interactive deploy (auto-record registry). Opt into the old interactive `tail -f` + y/n confirm with `--tail-follow`. `--skip-tail` remains available and is now the default behavior.
+- **Fleet package default path**: `deploy-to-udms.sh` default `--file` is `${REPO_ROOT}/udm-vpn-monitor.zip` (alongside `prepare_install_package.sh` output) instead of `/tmp/udm-vpn-monitor.zip`.
+- **Install package no longer in commits**: Pre-commit no longer runs `prepare_install_package.sh` or stages `udm-vpn-monitor.zip`. Packages are gitignored; build locally or download from Actions/Releases.
+- **Tests**: Merged `test_anonymize_*.sh` (ipset, ip-rules, firewall, logs, all) into `tests/test_anonymize.sh` with BATS tags `anonymize:ipset`, `anonymize:ip-rules`, `anonymize:firewall`, `anonymize:logs`, `anonymize:all` for targeted runs. Shared patterns moved to `tests/helpers/anonymize.bash` (help/input errors/diff/verbose partials).
+- **Ping source / default LAN naming**: Replaced misleading “route” function names with terminology for `ip addr add` on the default LAN bridge: `check_local_ip_on_default_lan`, `add_local_ip_to_default_lan_if_needed`, `ensure_default_lan_local_ip_for_ping` (config validation), `ensure_default_lan_local_ip_for_ping_install` (install), `detect_local_udm_ip_from_default_lan`. Added `DEFAULT_LAN_INTERFACE` in `lib/constants.sh` (default `br0` on UDM). Log messages updated accordingly.
+
+### Removed
+- `test_config_schema.sh` - Tests for configuration schema validation - covered by `test_config.sh`.
+
+## 0.8.3 - 2026-02-25
+
+### Added
+- **Configurable Tier 2 ipsec reload**: New config option `ENABLE_TIER2_IPSEC_RELOAD` (default 0). When 0, ipsec reload is not used at Tier 2; xfrm is still attempted if enabled, but there is no fallback to ipsec reload. Use 1 to enable ipsec reload at Tier 2; use 0 for xfrm-only or no recovery until Tier 3.
+
+### Changed
+- **ENABLE_TIER2_IPSEC_RELOAD default**: Default changed from 1 to 0. Tier 2 ipsec reload is now opt-in; set to 1 to restore previous behavior.
+- **centralize-logs.conf format**: Config uses `NAME=IP` per target; displays names during run. Renamed from `centralize-logs-ips.conf` to `centralize.conf`.
+- **deploy-to-udm.sh SSH ControlMaster**: Uses SSH ControlMaster to authenticate once and multiplex all subsequent SSH/SCP operations over a single connection. Password entry (via sshpass or manual /dev/tty prompt) happens only during master setup. Eliminates repeated password prompts for package transfer, install, and optional tail-follow.
+- **centralize-logs.sh**: Uses tar.gz instead of zip for output archive (zip isn't available on UDM). Uses SSH ControlMaster per host; one SCP call fetches both log and crontab per target.
+- **deploy-to-udms.sh default package**: Default package file to `/tmp/udm-vpn-monitor.zip` instead of repo-root.
+
+### Fixed
+- **handle_error documentation**: Corrected to reflect actual behavior—exit code defaults to 0 (log only) when omitted, not 1.
+- **surgical_cleanup return value**: Tier 2 recovery now checks surgical_cleanup return value and resets failure count on success.
+- **deploy-to-udm.sh expect**: Tcl injection fix (single-quoted heredocs with `$env()` to prevent password special chars from being interpreted as Tcl commands); fix silent failures (`lassign [wait]` + exit to propagate spawned process exit codes); default PACKAGE_FILE uses REPO_ROOT so script works when invoked from any directory.
+- **deploy-to-udm.sh expect prompt**: Match "assword:" so both "password:" and "Password:" prompts are handled.
+- **deploy-to-udm.sh manual entry**: When using manual password entry (no sshpass/expect), run ssh/scp with stdin from /dev/tty so password and host-key prompts appear on the deployer's terminal.
+
+
+## 0.8.2 - 2026-02-23
+
+### Added
+- **Tier 2 rate limiting**: New config options `MAX_TIER2_RECOVERIES_PER_WINDOW` (default 30) and `MIN_TIER2_INTERVAL_SECONDS` (default 20) limit how often Tier 2 recovery actions (surgical SA cleanup, ipsec reload) can run. `check_tier2_rate_limit()` and `record_tier2_recovery()` in `lib/state/global_state.sh`; recovery orchestration checks the limit before surgical cleanup and records after success. `compact_tier2_recovery_count_file()` limits file growth. Rate limit messages distinguish "Tier 2 recoveries" from "restarts".
+- **Centralize logs**: `scripts/manage/centralize-logs.sh` fetches vpn-monitor.log from multiple UDMs via SCP (config in `centralize-logs-ips.conf`), writes into `/tmp/centralize-logs/`, and zips to `all-vpn-logs-YYYY-MM-DD-HHMMSS.zip`. Example config `scripts/manage/centralize-logs-ips.conf.example`. Documented in `docs/scripts/CENTRALIZE_LOGS.md`. Installer installs `scripts/manage/` including centralize-logs and example.
+- **Exit code `EXIT_MALFORMED_DATA` (7)**: New constant in `lib/constants.sh` for malformed or corrupted data (e.g. location data format violation), distinct from "not found".
+- **Multi-location test fixture**: `tests/fixtures/vpn_multi_location.bash` and `tests/test_fixtures_vpn_multi_location.sh` for testing multiple locations.
+- **Deployment registry and tail-follow**: `scripts/deploy-registry.sh` tracks host, version, and timestamp for skip/resume across runs. `deploy-to-udm.sh` records deployments, adds `--tail-follow` and `--no-record`, and writes deploy log; `deploy-to-udms.sh` skips hosts at same version, adds `--force`, records on user confirm. Logs to `REPO_ROOT/logs/deploy-to-udm.log` (credentials sanitized). Registry uses exact host match to avoid collisions (e.g. 192.168.1.10 vs 192.168.1.100). FUTURE.md notes tail-follow and semantic version comparison.
+
+### Changed
+- **Scripts layout**: Anonymization scripts moved to `scripts/anonymize/` (anonymize-all.sh, anonymize-firewall.sh, anonymize-ip-rules.sh, anonymize-ipset.sh, anonymize-logs.sh). Deploy and management scripts moved to `scripts/manage/` (deploy-registry.sh, deploy-to-udm.sh, deploy-to-udms.sh, deploy-udms.conf.example, centralize-logs.sh, centralize-logs-ips.conf.example). Installer and `prepare_install_package.sh` install/copy `scripts/anonymize/` and `scripts/manage/`; README, docs, and tests updated to new paths.
+- **Wrapper lock**: `vpn-monitor-wrapper.sh` uses atomic lock acquisition: `acquire_wrapper_lock()` with `flock` (preferred) or mkdir fallback, replacing the previous is_running/PID-file check to eliminate TOCTOU races.
+- **Config/location validation**: `get_location_external_ip()` and `get_location_internal_ips()` in `lib/config/location_parsing.sh` now return `EXIT_MALFORMED_DATA` (7) for invalid location data format (distinct from "location not found"); config validation in `lib/config/config_validation.sh` checks for malformed data and surfaces clearer error messages.
+- **Keepalive daemon**: Validates that the daemon error log is writable before starting; refuses to start with a logged error if not (avoids silent stderr loss after `exec`). EXIT trap in the daemon child no longer removes the PID file (parent is sole owner per systemd Type=forking).
+- **.gitignore**: State files now ignored via `/state/` directory instead of individual names; added `/analyze/old-analysis/`.
+- **Documentation**: VERSIONING.md revised; ARCHITECTURE.md, ADRs (0008, 0024), ANONYMIZE_* docs, TEST_MAINTENANCE.md, BATS_GUIDE.md, CODE_REVIEW_LESSONS_LEARNED.md, and related docs updated. Config template (`vpn-monitor.conf`), TROUBLESHOOTING.md, and FUTURE.md updated.
+- **Tests**: Paths and helpers updated for `scripts/anonymize/` and `scripts/manage/`; test_helper.bash and verify_test_isolation.sh improved; test_config_location.sh expanded; fixture and mock updates across detection, recovery, integration, and install tests.
+- **Deploy auth**: Auth methods simplified to interactive for deployment scripts.
+
+### Removed
+- **`scripts/migrate-config-to-locations.sh`**: Removed; location-based config is the default and the migration script is no longer provided.
+- **`scripts/analyze-function-coverage.sh`**: Removed.
+- **`docs/scripts/MIGRATION.md`**: Removed.
+- **`docs/testing/COVERAGE_ANALYSIS_GUIDE.md`**: Removed.
+- **`tests/test_migration.sh`**: Removed.
+- **DEPLOYMENT_CHECKLIST.md** and **QUICK_START.md**: Removed or substantially reduced.
+- **udm-vpn-monitor.zip**: No longer tracked in the repository (install package is built, not committed).
+
+### Fixed
+- **Detection false positive (routing_issue)**: In `determine_vpn_status()` (`lib/detection/failure_analysis.sh`), when failure type is `routing_issue`, the primary check result is now respected: if the primary check passed (e.g. idle tunnel confirmed healthy via ping in `check_byte_counters`), the code no longer overrides it to failed. Only when the primary check already failed does routing_issue confirm the failure type. Prevents healthy idle tunnels from being marked failed.
+- **idle_detected clearing**: In `check_vpn_status()`, `idle_detected` is now cleared only when byte counters are actively increasing (`current_bytes > prev_bytes`). Previously it was cleared whenever `current_bytes > 0`, so static (idle) bytes could clear the flag and cause inconsistent state or follow-up false positives.
+
+
+## 0.8.1 - 2026-02-14
+
+### Fixed
+- **False "routing issue"**: `last_bytes` is now persisted only after `determine_vpn_status` (and thus `check_routing_issue_for_failure_type`) has run, so the routing-issue logic sees the previous run's value. Previously, `check_byte_counters` wrote `last_bytes` as soon as the primary check passed, so later in the same run `current_bytes <= last_bytes` held and healthy tunnels were misclassified as routing issues.
+- **State corruption**: When compacting the restart count file, if all timestamps had expired, the code now removes the file instead of writing empty content; empty content had failed `timestamp_list` validation and could corrupt state.
 
 ## 0.8.0 - 2026-02-14
 
@@ -45,8 +126,8 @@ All notable changes to the UDM VPN Monitor project will be documented in this fi
 - **Unified Anonymization System**: Added comprehensive anonymization system for network data exports:
   - New shared library `lib/anonymize.sh` providing core anonymization functions and unified mapping management
   - Unified mapping file ensures consistent anonymization across all file types (same IP → same anonymized IP)
-  - Individual anonymization scripts: `anonymize-firewall.sh`, `anonymize-ip-rules.sh`, `anonymize-ipset.sh`, `anonymize-logs.sh`
-  - Unified command `anonymize-all.sh` for batch anonymization with shared mapping
+  - Individual anonymization scripts in `scripts/anonymize/`: `anonymize-firewall.sh`, `anonymize-ip-rules.sh`, `anonymize-ipset.sh`, `anonymize-logs.sh`
+  - Unified command `scripts/anonymize/anonymize-all.sh` for batch anonymization with shared mapping
   - Supports IPv4, IPv6, interface names, location names, ipset set names, MAC addresses, and hostnames
   - Deterministic anonymization ensures same input always produces same output
   - **Related**: See `docs/scripts/UNIFIED_ANONYMIZATION.md` for comprehensive documentation
@@ -285,7 +366,7 @@ All notable changes to the UDM VPN Monitor project will be documented in this fi
   - Additional fallback: attempts to execute command with `--help`/`--version` flags to verify availability
   - Better compatibility with UDM OS environments where PATH may be restricted
 - **Detection Reliability Test Suite**: New `tests/test_recovery_detection_reliability.sh` test file with comprehensive tests for the detection reliability safeguard, ensuring recovery escalation is properly blocked when detection tools are unavailable
-- **Installation Route Testing Enhancement**: Enhanced `check_and_setup_routes()` in `install.sh` to test ping connectivity to all internal IPs from all configured locations (not just the first IP). Uses `check_ping_connectivity()` from detection.sh which provides proper fallback logic for ping commands (ping vs ping6, timeout handling, etc.) and proper logging.
+- **Installation Route Testing Enhancement**: Enhanced `ensure_default_lan_local_ip_for_ping_install()` (formerly `check_and_setup_routes()`) in `install.sh` to test ping connectivity to all internal IPs from all configured locations (not just the first IP). Uses `check_ping_connectivity()` from detection.sh which provides proper fallback logic for ping commands (ping vs ping6, timeout handling, etc.) and proper logging.
 - Migration script tests for interactive mode with mocked input
 - Migration script test for fallback `sanitize_location_name` when library fails to load
 - Migration script test for `CONFIG_FILE` environment variable override

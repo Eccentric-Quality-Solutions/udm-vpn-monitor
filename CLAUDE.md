@@ -11,10 +11,10 @@ UDM VPN Monitor monitors Site-to-Site VPN connections on UniFi Dream Machines (U
 ## Build and Test Commands
 
 ```bash
-# Run fast tests (default, ~1650 tests)
+# Run fast tests (default, ~1460 tests; excludes slow/high-risk file set)
 ./tests/run_tests.sh
 
-# Run all tests including slow tests (~86 additional slow-tagged tests)
+# Run all tests including slow file set (~335 additional tests)
 ./tests/run_tests.sh --slow
 
 # Run tests with coverage reporting
@@ -55,6 +55,7 @@ bats tests/test_install.sh -t "install.sh creates installation directory"
 shellcheck --severity=error *.sh lib/*.sh lib/**/*.sh
 shfmt -d *.sh lib/*.sh  # Check formatting (no changes)
 shfmt -w *.sh lib/*.sh  # Format in-place
+# WARNING: never add -x / --external-sources to shellcheck here (see below)
 
 # Create installation package
 ./scripts/prepare_install_package.sh        # Creates zip
@@ -91,10 +92,10 @@ lib/
 ├── lockfile.sh        # Lockfile management
 ├── resources.sh       # Resource monitoring and throttling
 ├── anonymize.sh       # Data anonymization utilities
-├── config.sh          # Compatibility layer → sources lib/config/
-├── detection.sh       # Compatibility layer → sources lib/detection/
-├── recovery.sh        # Compatibility layer → sources lib/recovery/
-├── state.sh           # Compatibility layer → sources lib/state/
+├── config.sh          # Aggregate entry → sources lib/config/
+├── detection.sh       # Aggregate entry → sources lib/detection/
+├── recovery.sh        # Aggregate entry → sources lib/recovery/
+├── state.sh           # Aggregate entry → sources lib/state/
 ├── config/
 │   ├── config_defaults.sh, config_loading.sh
 │   ├── config_validation.sh, location_parsing.sh
@@ -169,12 +170,12 @@ function_name() {
 ## Testing
 
 - **Framework**: BATS with helpers in `tests/helpers/` and fixtures in `tests/fixtures/`
-- **91 test files**, ~1740 test cases total
-- **Test helpers** (12 modules): `mocks.bash`, `config.bash`, `detection.bash`, `recovery.bash`, `logging.bash`, `resources.bash`, `test_data.bash`, `state.bash`, `assertions.bash`, `lockfile.bash`, `fixtures.bash`
+- **90 test files** (`tests/test_*.sh`), ~1795 test cases total
+- **Test helpers** (13 modules): `mocks.bash`, `config.bash`, `detection.bash`, `recovery.bash`, `logging.bash`, `resources.bash`, `test_data.bash`, `state.bash`, `assertions.bash`, `lockfile.bash`, `fixtures.bash`, `anonymize.bash`
 - **Test fixtures** (15 scenarios): `vpn_active`, `vpn_down`, `vpn_failing`, `vpn_at_tier`, `vpn_idle`, `vpn_rekey`, `vpn_flapping`, `vpn_multiple_peers`, `vpn_mixed_peers`, `vpn_recovery_disabled`, `vpn_network_partition`, `vpn_rate_limited`, `vpn_xfrm_recovery`, `vpn_bytes_zero`, `vpn_recovery_test`
 - **Test data**: `tests/data/` contains mock output templates and config generators
 - **Tag system**: Tests use category tags (`category:unit`, `category:high-risk`, `category:integration`) and priority tags (`priority:high`, `priority:critical`, `priority:medium`, `priority:low`)
-- **Slow tests**: Tag with `# bats test_tags=slow` to exclude from default runs
+- **Slow / high-risk files**: `run_tests.sh` excludes a fixed set of integration and high-risk files unless `--slow` (see `filter_test_files()` in `tests/run_tests.sh`). Tests may also use `# bats test_tags=slow` for tags and `--filter-tags`
 - When tests are slow, tag them appropriately
 
 ## Important Guidelines
@@ -190,8 +191,9 @@ function_name() {
 9. **Test case filtering**: When asked to run "some subset of tests", clarify if we want test files or test cases (usually cases, use BATS filtering)
 10. **Stream test output**: Always ensure tests stream output to terminal and aren't buffered
 11. **Document learnings**: When discovering UDM-specific limitations or BATS behaviors, update relevant documentation
+12. **Never run shellcheck with `-x` / `--external-sources`**: This repo's 700+ `# shellcheck source=` directives and diamond dependency graph cause exponential memory blowup under source-following (a single process reached ~30 GB and OOM-froze the machine). Plain `shellcheck --severity=error` is safe; for source-following lint one file at a time under `ulimit -v`, or use `scripts/shellcheck-safe.sh`. See `.cursor/rules/linting-formatting.mdc`.
 
 ## Exit Code Constants (lib/constants.sh)
 - `EXIT_SUCCESS=0`, `EXIT_GENERAL_ERROR=1`, `EXIT_CONFIG_ERROR=2`
 - `EXIT_VALIDATION_ERROR=3`, `EXIT_PERMISSION_ERROR=4`
-- `EXIT_COMMAND_NOT_FOUND=5`, `EXIT_STATE_ERROR=6`
+- `EXIT_COMMAND_NOT_FOUND=5`, `EXIT_STATE_ERROR=6`, `EXIT_MALFORMED_DATA=7`

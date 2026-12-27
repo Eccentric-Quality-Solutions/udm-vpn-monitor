@@ -3,7 +3,7 @@
 # XFRM detection functions for UDM VPN Monitor
 # Handles xfrm state parsing, byte counter detection, and SA checking
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Source constants for magic numbers
@@ -96,7 +96,7 @@ extract_byte_counter() {
 	fi
 
 	# Fallback: Single-line format "lifetime current: 123456 bytes" (in case format differs)
-	if [[ -z "$bytes" ]] || [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
+	if [[ -z "$bytes" ]] || ! is_non_negative_integer "$bytes"; then
 		local lifetime_line
 		lifetime_line=$(echo "$lifetime_section" | grep "lifetime current:" | head -1)
 		if [[ -n "$lifetime_line" ]]; then
@@ -109,7 +109,7 @@ extract_byte_counter() {
 
 	# Validate extracted value
 	# Note: Regex ^[0-9]+$ ensures bytes is non-negative (only matches digits 0-9)
-	if [[ -z "$bytes" ]] || [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
+	if [[ -z "$bytes" ]] || ! is_non_negative_integer "$bytes"; then
 		# Lifetime section was found but byte counter extraction failed
 		# This may indicate an unexpected xfrm output format change
 		log_message "WARNING" "SYSTEM" "extract_byte_counter: Found 'lifetime current:' section but failed to extract byte counter. xfrm format may have changed."
@@ -168,7 +168,7 @@ normalize_spi() {
 	fi
 
 	# If decimal format, convert to hex
-	if [[ "$spi" =~ ^[0-9]+$ ]]; then
+	if is_non_negative_integer "$spi"; then
 		# Convert decimal to hex using printf (ensures 8-digit hex format)
 		# Note: SPI is a 32-bit value, so we use %08x to pad to 8 hex digits
 		printf "0x%08x" "$spi"
@@ -221,25 +221,8 @@ extract_spi() {
 		return 1
 	fi
 
-	# Extract SPI value (hex format: 0x[0-9a-fA-F]+ or decimal: [0-9]+)
-	# Pattern matches: optional whitespace, "spi", whitespace, then hex or decimal value
-	if [[ "$spi_line" =~ ^[[:space:]]*proto[[:space:]]+[a-zA-Z0-9]+[[:space:]]+spi[[:space:]]+(0x[0-9a-fA-F]+|[0-9]+) ]]; then
-		spi="${BASH_REMATCH[1]}"
-	elif [[ "$spi_line" =~ ^[[:space:]]*spi[[:space:]]+(0x[0-9a-fA-F]+|[0-9]+) ]]; then
-		# Fallback: match "spi" directly if proto pattern doesn't match
-		spi="${BASH_REMATCH[1]}"
-	else
-		# Fallback: try sed pattern matching
-		spi=$(echo "$spi_line" | sed -n 's/.*[[:space:]]spi[[:space:]]*\(0x[0-9a-fA-F]\+\|[0-9]\+\)[[:space:]].*/\1/p' 2>/dev/null || echo "")
-	fi
-
-	# Validate extracted value
-	if [[ -z "$spi" ]]; then
-		return 1
-	fi
-
-	# Validate format: must be hex (0x...) or decimal (all digits)
-	if ! validate_spi_format "$spi"; then
+	# Extract SPI value using shared xfrm line parser
+	if ! spi=$(extract_spi_from_xfrm_line "$spi_line"); then
 		return 1
 	fi
 
@@ -258,9 +241,6 @@ extract_spi() {
 #
 # Executes the xfrm state command, trying with statistics first (ip -s xfrm state)
 # and falling back to regular ip xfrm state if the first attempt fails or returns empty.
-#
-# Arguments:
-#   None
 #
 # Returns:
 #   0: Success (output printed to stdout)
@@ -457,9 +437,6 @@ execute_xfrm_state_command() {
 # can have the same src/dst IP addresses but different SPI values (e.g., during rekey
 # transitions or mixed SA configurations). Using only the header line for deduplication
 # would incorrectly treat such SAs as duplicates and skip them.
-#
-# Arguments:
-#   None (reads from stdin)
 #
 # Returns:
 #   0: Always succeeds
@@ -706,15 +683,15 @@ get_xfrm_state_for_peer() {
 	local extended_context=$((context_lines + 10))
 	local forward_output=""
 	local reverse_output=""
+	local forward_pattern
+	local reverse_pattern
 
-	# Find forward SAs (dst=$external_peer_ip) - matches forward SA header lines "src <local_ip> dst $external_peer_ip"
+	forward_pattern=$(build_xfrm_forward_dst_grep_pattern "$external_peer_ip")
+	reverse_pattern=$(build_xfrm_reverse_src_grep_pattern "$external_peer_ip")
 	log_message "DEBUG" "SYSTEM" "get_xfrm_state_for_peer: Searching for SAs in output (length=${#full_xfrm_output})"
-	forward_output=$(echo "$full_xfrm_output" | grep -F "dst ${external_peer_ip}" -A "${extended_context}" 2>/dev/null || true)
+	forward_output=$(echo "$full_xfrm_output" | grep -E "$forward_pattern" -A "${extended_context}" 2>/dev/null || true)
 	# Find reverse SAs (src=$external_peer_ip) - matches reverse SA header lines "src $external_peer_ip dst <local_ip>"
-	# Use grep -E with anchored pattern to match lines starting with "src $external_peer_ip"
-	# Safe because external_peer_ip is validated above to prevent regex injection
-	# The pattern "^[[:space:]]*src $external_peer_ip[[:space:]]" matches SA header lines for reverse SAs
-	reverse_output=$(echo "$full_xfrm_output" | grep -E "^[[:space:]]*src ${external_peer_ip}[[:space:]]" -A "${extended_context}" 2>/dev/null || true)
+	reverse_output=$(echo "$full_xfrm_output" | grep -E "$reverse_pattern" -A "${extended_context}" 2>/dev/null || true)
 	log_message "DEBUG" "SYSTEM" "get_xfrm_state_for_peer: forward_output length=${#forward_output}, reverse_output length=${#reverse_output}"
 
 	# Combine outputs if both exist (they represent different SAs in a bidirectional tunnel)

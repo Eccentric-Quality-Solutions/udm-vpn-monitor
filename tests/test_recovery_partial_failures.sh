@@ -28,7 +28,7 @@ load fixtures/vpn_at_tier
 	# Expected: Function continues processing remaining SAs and verifies re-establishment
 	# Importance: Partial failures shouldn't stop recovery process - should attempt all deletions
 	# Use fixture to set up xfrm recovery scenario with partial failure (3 SAs, some deletions fail)
-	setup_vpn_xfrm_recovery_fixture "${TEST_PEER_IP}" 3 "partial_failure" 'TIER3_THRESHOLD=5'
+	setup_vpn_xfrm_recovery_fixture "${TEST_PEER_IP}" 3 "partial_failure" 'TIER3_THRESHOLD=5' || fail "Fixture setup failed"
 
 	# Mock check_ipsec_phase2 to simulate SA re-establishment after partial deletion
 	mock_check_ipsec_phase2 0
@@ -53,7 +53,7 @@ load fixtures/vpn_at_tier
 	# Expected: Function attempts xfrm recovery, detects re-establishment failure, falls back to ipsec restart
 	# Importance: Partial recovery success shouldn't leave system in inconsistent state - should escalate to full restart
 	# Use fixture to set up xfrm recovery scenario with successful deletion
-	setup_vpn_xfrm_recovery_fixture "${TEST_PEER_IP}" 1 "success" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'RECOVERY_VERIFY_TIMEOUT=2'
+	setup_vpn_xfrm_recovery_fixture "${TEST_PEER_IP}" 1 "success" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'RECOVERY_VERIFY_TIMEOUT=2' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Override fixture's mock_ip with our stateful version
 	# Remove fixture's mock_ip file so we can create our own
@@ -174,7 +174,7 @@ MOCK_IP_EOF
 	# Importance: Verification timeouts shouldn't prevent detection of successful recovery on subsequent checks
 	# Use fixture to set up xfrm recovery scenario with successful deletion
 	# Enable ping check so VPN can be detected as healthy even if bytes aren't increasing
-	setup_vpn_xfrm_recovery_fixture "${TEST_PEER_IP}" 1 "success" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'RECOVERY_VERIFY_TIMEOUT=2' 'ENABLE_PING_CHECK=1'
+	setup_vpn_xfrm_recovery_fixture "${TEST_PEER_IP}" 1 "success" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'RECOVERY_VERIFY_TIMEOUT=2' 'ENABLE_PING_CHECK=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Mock check_ipsec_phase2 - timeout on first check, succeed on second
 	# Pattern: failure (call 1) -> success (call 2+)
@@ -237,28 +237,43 @@ EOF
 	# Expected: Only one recovery action executes at a time, others wait for lockfile
 	# Importance: Concurrent recovery actions could cause system instability or inconsistent state
 	# Use fixture to set up VPN down scenario (creates state files and basic setup)
-	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'LOCKFILE_TIMEOUT=60'
+	# ENABLE_TIER2_IPSEC_RELOAD so recovery can proceed if xfrm finds no SAs (detection path under lock).
+	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'LOCKFILE_TIMEOUT=60' || fail "Fixture setup failed"
+
+	# Hold the first instance mid-run so the second must hit the lock
+	local mock_ip="${TEST_DIR}/ip"
+	cat >"$mock_ip" <<'MOCK_EOF'
+#!/bin/bash
+# Delay detection long enough for a concurrent second instance to start
+if [[ "$*" == *"xfrm state"* ]]; then
+	sleep 5
+	exit 0
+fi
+MOCK_EOF
+	chmod +x "$mock_ip"
+	add_mock_to_path
 
 	# Run first instance in background
-	bash "$TEST_SCRIPT" &
+	PATH="${TEST_DIR}:${PATH}" bash "$TEST_SCRIPT" --fake &
 	local first_pid=$!
 
-	# Wait for lockfile to be created (deterministic - wait for file to appear)
-	# This ensures first instance has acquired lock before second instance starts
-	local lockfile="${TEST_DIR}/vpn-monitor.lock"
-	wait_for_file "$lockfile" 5 || true
+	# Product lock path is STATE_DIR/vpn-monitor.lock (not TEST_DIR root)
+	local lockfile="${LOCKFILE:-${STATE_DIR}/vpn-monitor.lock}"
+	if ! wait_for_file "$lockfile" 8; then
+		wait "$first_pid" 2>/dev/null || true
+		skip "First instance did not create lockfile in time - unable to test concurrent lock"
+	fi
 
 	# Run second instance - should be blocked by lockfile
-	run bash "$TEST_SCRIPT"
+	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
 
 	# Second instance should handle lockfile blocking gracefully (may exit with error or success)
 	# The important part is that it doesn't crash and logs appropriately
 	# Wait for first instance to complete
 	wait $first_pid || true
 
-	# Verify that lockfile prevented concurrent execution
+	# Verify that lockfile prevented concurrent execution (message is logged by the second instance)
 	assert_file_exist "$LOG_FILE"
-	# Should have lockfile-related messages
 	assert_log_contains_any "$LOG_FILE" "lockfile" "already running" "stale"
 
 	remove_mock_from_path

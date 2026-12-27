@@ -19,13 +19,13 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # ============================================================================
 
 # bats test_tags=slow,category:high-risk,priority:high
-@test "tier 2: surgical cleanup uses ipsec reload (default behavior, affects all tunnels)" {
-	# Purpose: Test verifies that Tier 2 recovery action triggers ipsec reload command for surgical cleanup
-	# Expected: Script executes "ipsec reload" when failure count reaches Tier 2 threshold
-	# Importance: ipsec reload affects all VPN tunnels, which is the default surgical cleanup behavior
+@test "tier 2: surgical cleanup uses ipsec reload when enabled (affects all tunnels)" {
+	# Purpose: Test verifies that Tier 2 recovery action triggers ipsec reload when ENABLE_TIER2_IPSEC_RELOAD=1
+	# Expected: Script executes "ipsec reload" when failure count reaches Tier 2 threshold and ipsec reload is enabled
+	# Importance: ipsec reload affects all VPN tunnels when configured
 	# Note: This may impact other VPN tunnels, not just the failing one.
 	# Disable xfrm recovery to force ipsec reload (xfrm recovery is tried first if enabled)
-	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=0'
+	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Mock ipsec - reload succeeds, track reload call
 	local mock_ipsec="${TEST_DIR}/ipsec"
@@ -57,7 +57,7 @@ EOF
 	# Purpose: Test verifies that the script handles failures of surgical cleanup (ipsec reload) gracefully
 	# Expected: Script logs error about reload failure but continues execution without crashing
 	# Importance: Recovery actions can fail due to system issues; script must handle failures robustly
-	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}"
+	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" || fail "Fixture setup failed"
 
 	# Mock ipsec - reload succeeds, restart fails; VPN must be DOWN (status_exit=1)
 	mock_ipsec_reload_restart 0 1 1
@@ -82,6 +82,7 @@ EOF
 		"LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"" \
 		"LOCATION_TEST_INTERNAL=\"${TEST_PEER_IP}\"" \
 		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -193,7 +194,7 @@ EOF
 		'TIER1_THRESHOLD=1' \
 		'TIER2_THRESHOLD=3' \
 		'TIER3_THRESHOLD=5' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -246,7 +247,7 @@ EOF
 		'TIER1_THRESHOLD=1' \
 		'TIER2_THRESHOLD=3' \
 		'TIER3_THRESHOLD=5' \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
@@ -303,7 +304,7 @@ EOF
 		"LOCATION_TEST_INTERNAL=\"${TEST_PEER_IP}\"" \
 		"LOCATION_TEST2_EXTERNAL=\"${TEST_PEER_IP2}\"" \
 		"LOCATION_TEST2_INTERNAL=\"${TEST_PEER_IP2}\"" \
-		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0' \
 		'ENABLE_SYSTEM_WIDE_FAILURE_DETECTION=0' \
 		'TIER1_THRESHOLD=1' \
@@ -426,7 +427,7 @@ EOF
 	# Purpose: Test verifies that surgical cleanup works correctly when PATH is restricted (simulating cron/systemd environment)
 	# Expected: get_command_path() finds ipsec via system directory fallback, and ipsec commands execute successfully using full path
 	# Importance: Ensures recovery works in PATH-restricted environments common in cron/systemd contexts on UDM OS
-	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=0'
+	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' || fail "Fixture setup failed"
 
 	# Save original PATH
 	local original_path="${PATH}"
@@ -539,11 +540,12 @@ EOF
 		'LOCATION_CHICAGO_INTERNAL="172.31.23.27"' \
 		'LOCATION_LOS_ANGELES_EXTERNAL="172.31.15.215"' \
 		'LOCATION_LOS_ANGELES_INTERNAL="172.31.15.215"' \
-		"TIER1_THRESHOLD=1" \
-		"TIER2_THRESHOLD=3" \
-		"TIER3_THRESHOLD=5" \
-		"ENABLE_XFRM_RECOVERY=0" \
-		"ENABLE_NETWORK_PARTITION_CHECK=0"
+		'TIER1_THRESHOLD=1' \
+		'TIER2_THRESHOLD=3' \
+		'TIER3_THRESHOLD=5' \
+		'ENABLE_XFRM_RECOVERY=0' \
+		'ENABLE_TIER2_IPSEC_RELOAD=1' \
+		'ENABLE_NETWORK_PARTITION_CHECK=0'
 
 	export CONFIG_FILE="$config_file"
 	export STATE_DIR="${TEST_DIR}"
@@ -551,11 +553,17 @@ EOF
 	mkdir -p "${LOGS_DIR}"
 	local log_file="${LOGS_DIR}/vpn-monitor.log"
 	export LOG_FILE="$log_file"
+	export TEST_CONFIG_FILE="$config_file"
 
 	# Source recovery module and config module (needed for parse_location_config)
 	source_recovery_module
 	# shellcheck source=../lib/config.sh
 	source "${BATS_TEST_DIRNAME}/../lib/config.sh" 2>/dev/null || true
+
+	# Ensure recovery env matches config (direct call does not re-load conf later)
+	export ENABLE_XFRM_RECOVERY=0
+	export ENABLE_TIER2_IPSEC_RELOAD=1
+	export ENABLE_NETWORK_PARTITION_CHECK=0
 
 	# Set up state for CHICAGO peer
 	local location_name="CHICAGO"
@@ -589,7 +597,7 @@ EOF
 	# Verify that the completion message uses CHICAGO, not LOS_ANGELES
 	assert_file_exist "$LOG_FILE"
 	# The completion message should contain CHICAGO in the prefix and the correct IP (172.31.23.27) in the message
-	# Note: With ENABLE_XFRM_RECOVERY=0, this uses ipsec fallback, so message is "Recovery completed" not "Surgical cleanup completed"
+	# Note: With ENABLE_XFRM_RECOVERY=0 and ENABLE_TIER2_IPSEC_RELOAD=1, this uses ipsec fallback, so message is "Recovery completed" not "Surgical cleanup completed"
 	# Log format: [timestamp] [LEVEL] CHICAGO: Recovery completed for (172.31.23.27) ...
 	assert_file_contains "$log_file" "CHICAGO: Recovery completed for (172.31.23.27)"
 	# Verify it does NOT contain LOS_ANGELES with CHICAGO's IP (the bug we're fixing)

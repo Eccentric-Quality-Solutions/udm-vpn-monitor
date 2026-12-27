@@ -3,7 +3,7 @@
 # Recovery verification functions for UDM VPN Monitor
 # Verifies that recovery actions succeeded by checking SA state, byte counters, and IPsec connections
 #
-# Version: 0.8.1
+# Version: 0.8.3
 #
 
 # Source recovery constants for magic numbers
@@ -107,8 +107,12 @@ count_sas_for_peer() {
 	# Use ([[:space:]]|$) so we match when IP is followed by space or end-of-line
 	local forward_headers
 	local reverse_headers
-	forward_headers=$(echo "$xfrm_output" | grep -F "dst $external_peer_ip" | grep -E "^[[:space:]]*src" || true)
-	reverse_headers=$(echo "$xfrm_output" | grep -E "^[[:space:]]*src ${external_peer_ip}([[:space:]]|$)" || true)
+	local forward_pattern
+	local reverse_pattern
+	forward_pattern=$(build_xfrm_forward_dst_grep_pattern "$external_peer_ip")
+	reverse_pattern=$(build_xfrm_reverse_src_grep_pattern "$external_peer_ip")
+	forward_headers=$(echo "$xfrm_output" | grep -E "$forward_pattern" || true)
+	reverse_headers=$(echo "$xfrm_output" | grep -E "$reverse_pattern" || true)
 
 	# Combine headers, deduplicating by SA header line (src ... dst ...)
 	# Use awk to deduplicate since the same SA might appear in both if grep -A includes context
@@ -164,7 +168,7 @@ count_sas_for_peer() {
 	fi
 
 	# Validate count is numeric
-	if [[ ! "$sa_count" =~ ^[0-9]+$ ]]; then
+	if ! is_non_negative_integer "$sa_count"; then
 		return 1
 	fi
 
@@ -290,11 +294,11 @@ verify_byte_counters_increment() {
 	local current_bytes
 	if current_bytes=$(extract_byte_counter "$xfrm_output" 2>/dev/null); then
 		# Validate initial_bytes is numeric (default to 0 if not)
-		if [[ ! "$initial_bytes" =~ ^[0-9]+$ ]]; then
+		if ! is_non_negative_integer "$initial_bytes"; then
 			initial_bytes=0
 		fi
 		# Validate current_bytes is numeric
-		if [[ ! "$current_bytes" =~ ^[0-9]+$ ]]; then
+		if ! is_non_negative_integer "$current_bytes"; then
 			handle_error "WARNING" "$location_name" "Recovery verification: Invalid byte counter value for $ip_display (current=$current_bytes)"
 			return 1
 		fi
@@ -446,7 +450,7 @@ verify_ipsec_connections_active() {
 		if command -v count_sas_for_peer >/dev/null 2>&1; then
 			sa_count=$(count_sas_for_peer "$external_peer_ip" "" 2>/dev/null || echo "0")
 			# Ensure sa_count is numeric
-			if ! [[ "$sa_count" =~ ^[0-9]+$ ]]; then
+			if ! is_non_negative_integer "$sa_count"; then
 				sa_count=0
 			fi
 		fi
