@@ -16,7 +16,7 @@ The core monitor path is already well-factored — `lib/common.sh`, config loadi
 | **Medium** | Hourly summary modules | Shared summary skeleton; merge partition + resource modules | ~80–100 lines | Medium |
 | **Medium** | Install file manifest | Shared manifest for package prep + install | — | Medium |
 | **Low** | CLI colors, peer formatters, tier rate limits | Leave as-is | — | Low |
-| **Low** | Cron test assertion helper | `assert_or_skip_cron_entry EXPECTED_LINE` | — | Low (maintenance) |
+| **Low** | Cron test assertion helper | `assert_exact_cron_entry EXPECTED_LINE` | — | Low (maintenance) |
 
 ---
 

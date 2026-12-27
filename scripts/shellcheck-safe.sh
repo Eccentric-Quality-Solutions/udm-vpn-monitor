@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# shellcheck-safe.sh — memory-capped shellcheck wrapper for this repo.
+# Memory-capped wrapper (shellcheck-safe.sh) around shellcheck for this repo.
 #
 # Why this exists:
 #   This repo has 700+ `# shellcheck source=` directives and a deep diamond
