@@ -19,7 +19,7 @@ context: |
   - docs/reference/CODE_PATTERNS.md — coding patterns and conventions
   - docs/reference/STATE_SYSTEM.md — state file layout
   - docs/testing/RELEVANT_TESTS.md — code-to-test mapping
-  - CLAUDE.md / .cursor/rules/ — error handling, testing, and project rules
+  - AGENTS.md / .agents/atoms.md — error handling, testing, and project rules
 
   Spec domains (create folders under openspec/specs/ as needed):
   - detection, recovery, config, state, install, logging, resources

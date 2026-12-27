@@ -36,11 +36,13 @@ jobs:
         run: |
           shellcheck --version
           # Find all shell files excluding coverage, git, and bats helper directories
+          # One file per process: given many files at once, ShellCheck follows source= links
+          # between them, which blows up on this repo and hits the job timeout
           find . -name "*.sh" -type f \
             -not -path "./coverage/*" \
             -not -path "./.git/*" \
-            -not -path "./tests/bats-*/*" \
-            | xargs shellcheck --severity=error || {
+            -not -path "./tests/bats-*/*" -print0 \
+            | xargs -0 -n 1 -P 4 shellcheck --severity=error || {
             echo "::error::ShellCheck found errors. Please fix them before merging."
             exit 1
           }

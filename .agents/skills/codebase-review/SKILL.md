@@ -1,3 +1,9 @@
+---
+name: codebase-review
+description: "Review the whole codebase from five expert viewpoints and write a report with a general and a pragmatic priority for each recommendation. Use when the user asks for a review of the entire codebase."
+disable-model-invocation: true
+---
+
 - Perform a comprehensive review of the codebase and create an md file with your conclusions.
 - You should act as several different individuals all contributing to a single document. We don't need all their voices or conversations in the end document, but we do want the productive conclusions:
     - Network Engineer

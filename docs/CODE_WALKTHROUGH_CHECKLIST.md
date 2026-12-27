@@ -36,7 +36,7 @@ Use this as a session guide when walking someone through the UDM VPN Monitor cod
 - [ ] **`scripts/`:** packaging, deploy, anonymize, lint helpers
 - [ ] **`tests/`:** BATS (~90 files), helpers, fixtures, `tests/data/`
 - [ ] **`docs/adr/`:** why decisions were made (cron, tiers, state files, etc.)
-- [ ] **`.cursor/rules/`:** project conventions agents follow (error handling, testing, no new deps)
+- [ ] **`AGENTS.md`, `.agents/atoms.md`:** project conventions agents follow (error handling, testing, no new deps)
 
 ---
 

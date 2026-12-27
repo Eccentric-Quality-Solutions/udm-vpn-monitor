@@ -1,3 +1,9 @@
+---
+name: code-review
+description: "Review the changes made in this session: bugs, lost functionality, dangerous code, duplication, overengineering, missing tests, and a pragmatic verdict. Use when the user asks for a code review of recent changes."
+disable-model-invocation: true
+---
+
 - Did you introduce any bugs or errors?
 - What about bad practices?
 - Was any functionality lost?
@@ -10,7 +16,7 @@
 - Are there any TODOs that we should add to TODO.md or to FUTURE.md
     - TODO.md is more immediately needed/important fixes
     - FUTURE.md is for functionality that would be nice but isn't essential
-- If this is a test, mock, fixture, etc. and you haven't been called from the [review-for-tests](review-for-tests.md) command, run that command.
+- If this is a test, mock, fixture, etc. also read [review-tests](../review-tests/SKILL.md) and follow its steps.
 - Look for code with high cyclomatic complexity.
 - We want to write good code but also pragmatic code, we should not be writing code that covers edge cases that are unlikely to ever happen.
 - In the process of debugging you often write crappy code or refactor code that doesn't need to be. Make sure you review all the changes you've made and revert any that are unnecessary and don't make a significant improvement.
