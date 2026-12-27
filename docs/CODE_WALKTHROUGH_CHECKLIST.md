@@ -34,7 +34,7 @@ Use this as a session guide when walking someone through the UDM VPN Monitor cod
 - [ ] **Install / ops:** `install.sh`, `uninstall.sh`, `check-config.sh`, `compare-config.sh`, `analyze-logs.sh`
 - [ ] **`lib/`:** modular libraries (aggregate `*.sh` files source subdirs)
 - [ ] **`scripts/`:** packaging, deploy, anonymize, lint helpers
-- [ ] **`tests/`:** BATS (~90 files), helpers, fixtures, `tests/data/`
+- [ ] **`tests/`:** BATS, helpers, fixtures, `tests/data/`
 - [ ] **`docs/adr/`:** why decisions were made (cron, tiers, state files, etc.)
 - [ ] **`AGENTS.md`, `.agents/atoms.md`:** project conventions agents follow (error handling, testing, no new deps)
 

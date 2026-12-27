@@ -108,9 +108,9 @@ For state management patterns and usage examples, see [CODE_PATTERNS.md](docs/CO
 
 For comprehensive testing documentation including test structure, running tests, writing new tests, coverage reporting, and CI/CD integration, see [tests/README.md](tests/README.md).
 
-The test suite includes **~1795 tests** across **90** `tests/test_*.sh` files:
-- **Fast tests** (~1460 tests): Run by default; `run_tests.sh` omits a fixed set of high-risk and integration files (see `filter_test_files()` in `tests/run_tests.sh`)
-- **Slow file set** (~335 tests): Those omitted files; included with `./tests/run_tests.sh --slow`
+The test suite is in `tests/test_*.sh` (current counts: [BATS_GUIDE.md](docs/testing/BATS_GUIDE.md#test-categories)):
+- **Fast tests**: Run by default; `run_tests.sh` omits a fixed set of high-risk and integration files (see `filter_test_files()` in `tests/run_tests.sh`)
+- **Slow file set**: Those omitted files; included with `./tests/run_tests.sh --slow`
 
 For test patterns and best practices, see [docs/testing/TEST_PATTERNS.md](docs/testing/TEST_PATTERNS.md).
 For BATS framework guide and advanced features, see [docs/testing/BATS_GUIDE.md](docs/testing/BATS_GUIDE.md).
@@ -401,7 +401,7 @@ shellcheck *.sh lib/*.sh tests/*.sh
 
 ### 2. Running Tests
 
-Always run tests before committing. For comprehensive testing documentation including all test options, parallel execution, and test categories, see [tests/README.md](tests/README.md).
+Run the fast tests before committing, and all tests before merging. For comprehensive testing documentation including all test options, parallel execution, and test categories, see [tests/README.md](tests/README.md).
 
 **Quick workflow commands:**
 

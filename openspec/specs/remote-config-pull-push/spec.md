@@ -1,5 +1,7 @@
 # Remote Config Pull/Push
 
+## Purpose
+
 Controller-side pull and push of live `vpn-monitor.conf` across a UDM fleet via SCP over SSH, with timestamped backups, remote validation, and a pull-edit-push workflow.
 
 ## Requirements

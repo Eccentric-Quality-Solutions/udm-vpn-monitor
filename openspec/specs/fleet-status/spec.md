@@ -1,5 +1,7 @@
 # Fleet Status
 
+## Purpose
+
 SSH-based live inventory of VPN Monitor installation state across a fleet of UDMs from a controller, including version, operating mode, cron presence, and deploy-registry drift.
 
 ## Requirements

@@ -1,6 +1,6 @@
 # Running Relevant Tests
 
-**Purpose**: When you change code, run the **relevant** tests for that change—not the full test suite. The full suite (~1460 tests with default `run_tests.sh`, ~1795 with `--slow`) is for CI and pre-release; during development and code reviews, run only the tests that cover what you changed.
+**Purpose**: When you change code, run the **relevant** tests for that change—not the full test suite. The full suite is for CI and pre-release; during development and code reviews, run only the tests that cover what you changed.
 
 **Last updated**: 2026-04-26
 
@@ -80,7 +80,8 @@ Use this table to choose which test files to run for a given path or area. When 
 
 - **Broad or refactor changes** (e.g. touching `lib/common.sh` or multiple modules): run the full fast suite or the union of all affected areas.
 - **Unclear impact**: run the tests for the directory you changed and one level up (e.g. recovery + main script).
-- **Before commit / PR**: consider `./tests/run_tests.sh` (fast) or `./tests/run_tests.sh --slow` for full confidence; CI will run the full suite.
+- **Before a commit**: run the fast tests, `./tests/run_tests.sh`.
+- **Before a merge**: all tests must pass, `./tests/run_tests.sh --slow`; CI runs them on every pull request.
 
 ---
 

@@ -1,5 +1,7 @@
 # Remote Control
 
+## Purpose
+
 SSH-based remote invocation of operating-mode commands from a controller machine (server or UDM) to one or more target UDMs.
 
 ## Requirements

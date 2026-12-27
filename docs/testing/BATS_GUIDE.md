@@ -1786,7 +1786,7 @@ command -v parallel >/dev/null && echo "GNU parallel: installed" || echo "GNU pa
 command -v kcov >/dev/null && echo "kcov: installed" || echo "kcov: not installed"
 
 # Run a simple test
-bats tests/test_helper_functions.sh -t "test_helper_functions.sh exists"
+bats tests/test_helper_functions.sh -f "ensure_directory_exists creates directory when missing"
 ```
 
 ## Running Tests
@@ -1807,8 +1807,6 @@ This runs all test files except the slow test files listed below. Fast tests inc
 - Integration tests: `test_integration_e2e_recovery.sh`, `test_integration_location.sh`
 - Other tests: `test_state_concurrent_updates.sh`, `test_state_location.sh`, `test_rapid_state_changes.sh`, `test_resources.sh`
 
-**Total**: ~1490 fast tests (approximate; see `filter_test_files()` in `tests/run_tests.sh`)
-
 ### Run All Tests (Including Slow Tests)
 
 To include slow tests (integration and high-risk tests):
@@ -1820,17 +1818,17 @@ RUN_SLOW_TESTS=1 ./tests/run_tests.sh
 ```
 
 Slow tests include (same fixed list as `filter_test_files()` in `tests/run_tests.sh`):
-- `test_integration.sh` - Integration tests for full monitoring flow (18 tests)
-- `test_config.sh` - Main configuration tests (52 tests)
-- `test_detection.sh` - Main detection tests (51 tests)
-- `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests (50 tests)
-- `test_lockfile.sh` - Lockfile management tests (48 tests)
-- `test_state.sh` - State file management tests (48 tests)
-- `test_main.sh` - Main execution edge cases tests (37 tests)
+- `test_integration.sh` - Integration tests for full monitoring flow
+- `test_config.sh` - Main configuration tests
+- `test_detection.sh` - Main detection tests
+- `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests
+- `test_lockfile.sh` - Lockfile management tests
+- `test_state.sh` - State file management tests
+- `test_main.sh` - Main execution edge cases tests
 
-High-risk but fast (included in default runs): `test_logging.sh` (8), `test_connection.sh` (8), `test_errors.sh` (15).
+High-risk but fast (included in default runs): `test_logging.sh`, `test_connection.sh`, `test_errors.sh`.
 
-**Total (slow file set)**: ~304 tests
+For the test counts, see [Test Categories](#test-categories).
 
 ### Run with Coverage
 
@@ -2012,7 +2010,7 @@ bats tests/test_rapid_state_changes.sh
 ### Run Specific Test
 
 ```bash
-bats tests/test_install.sh -t "install.sh creates installation directory"
+bats tests/test_install.sh -f "install.sh creates installation directory"
 ```
 
 ### Run Tests Starting from a Specific Test Number
@@ -2122,7 +2120,7 @@ Fast tests include all test files except the slow test files listed below. This 
 - Integration tests: `test_integration_e2e_recovery.sh`, `test_integration_location.sh`
 - Other tests: `test_state_concurrent_updates.sh`, `test_state_location.sh`, `test_rapid_state_changes.sh`, `test_resources.sh`
 
-**Total**: ~1490 fast tests (approximate; see `filter_test_files()` in `tests/run_tests.sh`)
+**Total**: ~1617 fast tests (approximate; see `filter_test_files()` in `tests/run_tests.sh`)
 
 ### Slow Tests (excluded by default)
 
@@ -2133,13 +2131,13 @@ Slow tests are long-running monolith integration/high-risk files (same fixed lis
 - `test_recovery.sh` - Recovery strategy selection, XFRM recovery, and fallback logic tests (50 tests)
 - `test_lockfile.sh` - Lockfile management tests (48 tests)
 - `test_state.sh` - State file management tests (48 tests)
-- `test_main.sh` - Main execution edge cases tests (37 tests)
+- `test_main.sh` - Main execution edge cases tests (39 tests)
 
 High-risk but fast (default fast set): `test_logging.sh`, `test_connection.sh`, `test_errors.sh`.
 
-**Total (slow file set)**: ~304 tests
+**Total (slow file set)**: ~306 tests
 
-**Total Test Count**: ~1795 tests across 90 test files (~1490 fast by default, ~304 in the slow file set)
+**Total Test Count**: ~1923 tests across 101 test files (~1617 fast by default, ~306 in the slow file set)
 
 **Note**: Slow tests are automatically included in CI/CD via the `RUN_SLOW_TESTS=1` environment variable (see `.github/workflows/tests.yml`).
 

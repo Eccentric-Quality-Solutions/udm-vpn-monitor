@@ -1,5 +1,7 @@
 # Operating Mode
 
+## Purpose
+
 Control whether VPN Monitor runs, is paused during maintenance, or logs without taking recovery action. State is persisted in `state/operating_mode` and enforced by `vpn-monitor.sh` and `vpn-monitor-wrapper.sh`.
 
 ## Requirements

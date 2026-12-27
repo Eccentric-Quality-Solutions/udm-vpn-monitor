@@ -1,5 +1,7 @@
 # Remote Uninstall
 
+## Purpose
+
 SSH-based remote invocation of on-UDM `uninstall.sh` from a controller machine to one or more target UDMs, without transferring a deployment package.
 
 ## Requirements

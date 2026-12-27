@@ -122,7 +122,7 @@ For detailed information about test structure, file organization, test categorie
 - **[Test Categories](BATS_GUIDE.md#test-categories)** - Fast vs. slow tests, test categorization, and test counts
 - **[Test Environment Requirements](BATS_GUIDE.md#test-environment-requirements)** - System requirements and tool installation
 
-**Summary**: The test suite consists of ~1795 tests across 90 `tests/test_*.sh` files organized by functionality (configuration, detection, recovery, integration, etc.). Default `./tests/run_tests.sh` runs ~1460 tests and skips a fixed high-risk/integration file set; `./tests/run_tests.sh --slow` runs the full ~1795 (see `filter_test_files()` in `tests/run_tests.sh`).
+**Summary**: The test suite consists of `tests/test_*.sh` files organized by functionality (configuration, detection, recovery, integration, etc.). Default `./tests/run_tests.sh` skips a fixed high-risk/integration file set; `./tests/run_tests.sh --slow` runs everything (see `filter_test_files()` in `tests/run_tests.sh`).
 
 ## Testing Approach
 
@@ -202,7 +202,8 @@ For comprehensive information about running tests, including all command-line op
 
 **Quick Reference**:
 - **Local Development**: `./tests/run_tests.sh` (fast tests only)
-- **Before Committing**: `./tests/run_tests.sh --slow` (all tests)
+- **Before Committing**: `./tests/run_tests.sh` (fast tests)
+- **Before Merging**: `./tests/run_tests.sh --slow` (all tests; CI runs them on every pull request)
 - **With Coverage**: `./tests/run_tests.sh --coverage`
 - **CI/CD**: `RUN_SLOW_TESTS=1 ./tests/run_tests.sh --coverage`
 
@@ -319,12 +320,12 @@ For current test metrics including test counts, execution times, and quality ind
 Our test suite follows the test pyramid principle:
 
 1. **Unit Tests** (Base - Most Tests): Fast, isolated tests of individual functions
-   - ~1460 tests in the default `run_tests.sh` run (excludes the slow/high-risk file set)
+   - Tests in the default `run_tests.sh` run (excludes the slow/high-risk file set)
    - High isolation with mocked dependencies
    - Fast execution (< 1 second per test)
 
 2. **Integration / consolidated high-risk** (Middle): Tests of component interactions and consolidated suites
-   - ~335 tests in the slow file set (included with `--slow`; see `filter_test_files()` in `tests/run_tests.sh`)
+   - Tests in the slow file set (included with `--slow`; see `filter_test_files()` in `tests/run_tests.sh`)
    - Tests interactions between modules and high-risk consolidated files
    - Moderate execution time (varies by file)
 
@@ -371,7 +372,7 @@ Our test suite follows the test pyramid principle:
 
 **Local Development**:
 - Run fast tests by default for quick feedback
-- Include slow tests before committing
+- Run fast tests before committing, and all tests before merging
 - Use parallel execution when available
 - Generate coverage reports regularly
 

@@ -2853,7 +2853,7 @@ Tests handling of rapid state changes and race conditions.
 
 ### Test Statistics
 
-- **Slow / high-risk file set (default exclusion)**: ~304 tests in a **fixed list of long-running monolith files** omitted by default `./tests/run_tests.sh` (see `filter_test_files()` in `tests/run_tests.sh`): `test_config.sh`, `test_detection.sh`, `test_recovery.sh`, `test_state.sh`, `test_lockfile.sh`, `test_integration.sh`, `test_main.sh`. High-risk but fast files (`test_errors.sh`, `test_logging.sh`, `test_connection.sh`) run in the default fast set.
+- **Slow / high-risk file set (default exclusion)**: a **fixed list of long-running monolith files** omitted by default `./tests/run_tests.sh` (see `filter_test_files()` in `tests/run_tests.sh`): `test_config.sh`, `test_detection.sh`, `test_recovery.sh`, `test_state.sh`, `test_lockfile.sh`, `test_integration.sh`, `test_main.sh`. High-risk but fast files (`test_errors.sh`, `test_logging.sh`, `test_connection.sh`) run in the default fast set.
 - **Tags**: Tests may also declare `category:high-risk` (and related tags) for `--filter-tags`; that is separate from the default slow file list
 - **Focus Areas**: Critical error handling, edge cases, security, race conditions, resource management
 

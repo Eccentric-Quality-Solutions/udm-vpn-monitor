@@ -56,7 +56,7 @@ bats tests/test_install.sh
 
 **Test Infrastructure Tests**: `test_test_data_generators.sh`, `test_test_isolation.sh`, `test_fixtures_vpn_at_tier.sh`, `test_fixtures_vpn_idle.sh`
 
-**Total**: ~1795 tests across 90 test files (see [Test categories](../docs/testing/BATS_GUIDE.md#test-categories) for default fast vs `--slow` split)
+**Total**: see [Test categories](../docs/testing/BATS_GUIDE.md#test-categories) for the test counts and the default fast vs `--slow` split
 
 ## Test Categories
 
@@ -93,7 +93,7 @@ See [BATS Guide - Test Environment Requirements](../docs/testing/BATS_GUIDE.md#t
 bats tests/test_config.sh
 
 # Run specific test by name
-bats tests/test_install.sh -t "install.sh creates installation directory"
+bats tests/test_install.sh -f "install.sh creates installation directory"
 
 # Run tests in parallel (auto-detect cores)
 ./tests/run_tests.sh --jobs auto

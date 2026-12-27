@@ -36,7 +36,7 @@ atoms:
   - id: 224 safety/anonymize-a-log-before-reading-it
     params:
       anonymizer: scripts/anonymize/anonymize-logs.sh
-  # Procedures, rendered as skills
+  # Commands: only the user starts these
   - id: 151 git/prepare-the-staged-changes-for-a-commit
     name: prep-for-commit
     params:

@@ -24,10 +24,10 @@ UDM VPN Monitor monitors Site-to-Site VPN connections on UniFi Dream Machines (U
 ## Build and Test Commands
 
 ```bash
-# Run fast tests (default, ~1617 tests; excludes slow/high-risk file set)
+# Run fast tests (default; excludes slow/high-risk file set)
 ./tests/run_tests.sh
 
-# Run all tests including slow file set (~306 additional tests)
+# Run all tests including slow file set
 ./tests/run_tests.sh --slow
 
 # Run tests with coverage reporting
@@ -186,7 +186,7 @@ function_name() {
 ## Testing
 
 - **Framework**: BATS with helpers in `tests/helpers/` and fixtures in `tests/fixtures/`
-- **101 test files** (`tests/test_*.sh`), ~1923 test cases total
+- **Test files**: `tests/test_*.sh`; current counts are in [BATS_GUIDE.md](docs/testing/BATS_GUIDE.md#test-categories)
 - **Test helpers** (12 modules): `mocks.bash`, `config.bash`, `detection.bash`, `recovery.bash`, `logging.bash`, `resources.bash`, `test_data.bash`, `state.bash`, `assertions.bash`, `lockfile.bash`, `fixtures.bash`, `anonymize.bash`
 - **Test fixtures** (16 scenarios): `vpn_active`, `vpn_down`, `vpn_failing`, `vpn_at_tier`, `vpn_idle`, `vpn_rekey`, `vpn_flapping`, `vpn_multiple_peers`, `vpn_multi_location`, `vpn_mixed_peers`, `vpn_recovery_disabled`, `vpn_network_partition`, `vpn_rate_limited`, `vpn_xfrm_recovery`, `vpn_bytes_zero`, `vpn_recovery_test`
 - **Test data**: `tests/data/` contains mock output templates and config generators
@@ -201,7 +201,7 @@ These add to the adopted rules. Where the two disagree, this file wins.
 2. **No backwards compatibility needed**: Single deployment; reinstall on the UDMs if needed. Ask before making a breaking change.
 3. **Ask clarifying questions** for significant implementation choices with multiple valid paths, not for every detail.
 4. **DO NOT fit code to tests**: Fix bugs in the code; never change code only to satisfy a test.
-5. **Which tests to run**: Run the relevant tests after altering functionality. Do not run the full suite unless the change is broad or pre-commit.
+5. **Which tests to run**: Run the relevant tests after altering functionality. Run the fast tests before a commit, and all tests (`--slow`) before a merge; CI runs them all on every pull request.
 6. **Test case filtering**: When asked to run "some subset of tests", clarify if we want test files or test cases (usually cases, use BATS filtering).
 7. **Writing tests**: Use BATS built-in features and the project's mocks and fixtures in `tests/helpers/` and `tests/fixtures/`.
 8. **Slow tests**: A test case should finish within 120 seconds. Mark a slow one with `# bats test_tags=slow`; `./tests/tag_slow_tests.sh` finds candidates.
