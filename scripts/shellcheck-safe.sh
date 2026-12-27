@@ -8,7 +8,7 @@
 #   deep). When shellcheck follows sources (-x / --external-sources), it
 #   re-analyzes each sourced file along EVERY include path — an exponential
 #   blowup. A single shellcheck process reached ~30 GB RAM and OOM-froze the
-#   machine. See .cursor/rules/linting-formatting.mdc.
+#   machine. See AGENTS.md.
 #
 # What this does:
 #   1. Hard-caps the process address space (ulimit -v) so a runaway aborts

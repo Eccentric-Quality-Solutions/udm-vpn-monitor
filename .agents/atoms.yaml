@@ -1,0 +1,58 @@
+library: https://github.com/davidshq/atomic-rules
+ref: e0b896e90fc005143a98819d05cdf44e400092bc
+atoms:
+  # Code
+  - id: 65 code/only-tools-the-target-machine-has
+    params:
+      target: UniFi OS 4.3+
+      available_tools: bash, coreutils and the tools listed as available in `UDM-Linux-Tools.md`
+      excluded_tools: python3, jq or node
+  - 98 code/yagni
+  - 42 code/exit-codes-say-what-failed
+  - 36 code/doc-comments-say-what-the-name-does-not
+  # Changing and debugging
+  - 505 writing/smallest-diff-no-churn
+  - 480 workflow/mark-code-you-are-debugging
+  - 495 workflow/undo-a-fix-that-did-not-help
+  # Testing
+  - 280 testing/do-not-weaken-the-product-to-pass-a-test
+  - 353 testing/update-every-test-of-changed-behavior
+  - id: 293 testing/keep-a-code-to-test-table
+    params:
+      test_table: "`docs/testing/RELEVANT_TESTS.md`"
+  - id: 283 testing/every-test-run-has-a-timeout
+    params:
+      test_timeout: TEST_TIMEOUT=120
+  - 300 testing/mark-slow-tests-and-leave-them-out-of-quick-runs
+  - 395 tooling/tee-dont-hide-command-output
+  # Documents, versions and private data
+  - 176 meta/rules-live-in-the-repo-not-agent-memory
+  - 506 writing/use-todays-date-from-the-system
+  - id: 126 docs/keep-needed-work-apart-from-ideas
+    params:
+      todo_file: TODO.md
+      ideas_file: FUTURE.md
+  - 491 workflow/suggest-a-version-bump-but-ask
+  - id: 224 safety/anonymize-a-log-before-reading-it
+    params:
+      anonymizer: scripts/anonymize/anonymize-logs.sh
+  # Procedures, rendered as skills
+  - id: 151 git/prepare-the-staged-changes-for-a-commit
+    name: prep-for-commit
+    params:
+      changelog: CHANGELOG.md
+  - id: 329 testing/review-the-tests-you-changed
+    name: review-tests
+    params:
+      testing_guide: "`docs/testing/TEST_PATTERNS.md`"
+  - id: 209 review/audit-the-code-against-the-documented-patterns
+    name: check-patterns
+    params:
+      pattern_documents: "`docs/reference/CODE_PATTERNS.md` and `docs/reference/CODE_REVIEW_LESSONS_LEARNED.md`"
+      report_file: "`CODE_PATTERNS_EVALUATION.md`"
+  - id: 208 review/ask-whether-it-is-worth-doing
+    name: get-pragmatic
+  - id: 131 docs/record-the-lessons-of-a-session
+    name: lessons-learned
+    params:
+      lessons_file: "`docs/reference/CODE_REVIEW_LESSONS_LEARNED.md`"

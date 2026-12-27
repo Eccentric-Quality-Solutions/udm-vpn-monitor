@@ -87,5 +87,5 @@ Use this table to choose which test files to run for a given path or area. When 
 ## References
 
 - **Test file list by category**: [tests/README.md](../../tests/README.md#test-files-by-category)
-- **Run options**: [CLAUDE.md](../../CLAUDE.md#build-and-test-commands), [BATS_GUIDE.md](BATS_GUIDE.md#running-tests)
+- **Run options**: [AGENTS.md](../../AGENTS.md#build-and-test-commands), [BATS_GUIDE.md](BATS_GUIDE.md#running-tests)
 - **Tags**: Use `./tests/run_tests.sh --filter-tags category:unit` (or similar) to run by tag when that matches your change.
