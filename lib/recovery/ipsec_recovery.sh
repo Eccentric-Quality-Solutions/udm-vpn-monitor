@@ -3,7 +3,7 @@
 # IPsec-based recovery functions for UDM VPN Monitor
 # Implements IPsec reload and restart recovery actions
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # shellcheck source=lib/recovery/constants.sh
@@ -63,6 +63,27 @@ source "${RECOVERY_DIR}/recovery_state.sh" 2>/dev/null || {
 	store_recovery_method() { return 0; }
 }
 
+# Run ipsec reload or restart with a time limit and without the monitor's lock
+#
+# Closes fd 9 (the lock, see lib/lockfile.sh), because the IPsec daemon would
+# inherit it and hold the lock for as long as it runs. Do not pipe the output:
+# the daemon can keep the pipe open, and the reader would wait for it.
+#
+# Arguments:
+#   $1: ipsec command or its full path
+#   $2: Subcommand (reload or restart)
+#
+# Returns:
+#   Exit code of ipsec
+#   124 or 137: Stopped after IPSEC_COMMAND_TIMEOUT seconds
+#
+# Output:
+#   stdout and stderr of ipsec, both on stdout (run_with_timeout_kill_after drops stderr)
+_run_ipsec_command() {
+	# shellcheck disable=SC2016 # $0 and $@ belong to the inner shell
+	run_with_timeout_kill_after "$IPSEC_COMMAND_TIMEOUT" 5 sh -c 'exec "$0" "$@" 2>&1' "$1" "$2" 9>&-
+}
+
 # Execute IPsec reload recovery
 #
 # Executes ipsec reload command and verifies connections are active.
@@ -117,7 +138,7 @@ execute_ipsec_reload() {
 	store_recovery_method "$location_name" "$external_peer_ip" "$recovery_method_used"
 
 	log_message "INFO" "$location_name" "Attempting ipsec reload for $ip_display (affects all tunnels)"
-	if "$ipsec_cmd" reload >/dev/null 2>&1; then
+	if _run_ipsec_command "$ipsec_cmd" reload >/dev/null; then
 		command_succeeded=1
 		log_message "INFO" "$location_name" "Successfully reloaded IPsec connections via ipsec reload for $ip_display"
 	else
@@ -126,7 +147,7 @@ execute_ipsec_reload() {
 		# Update recovery method if fallback to restart
 		recovery_method_used="ipsec_restart"
 		store_recovery_method "$location_name" "$external_peer_ip" "$recovery_method_used"
-		if "$ipsec_cmd" restart >/dev/null 2>&1; then
+		if _run_ipsec_command "$ipsec_cmd" restart >/dev/null; then
 			command_succeeded=1
 			log_message "INFO" "$location_name" "Successfully restarted IPsec service via ipsec restart for $ip_display"
 		else
@@ -206,7 +227,7 @@ execute_ipsec_restart() {
 		return 1
 	fi
 
-	# Validate LOG_FILE is set (required for tee output)
+	# Validate LOG_FILE is set (required for ipsec output)
 	if [[ -z "${LOG_FILE:-}" ]]; then
 		handle_error "ERROR" "$location_name" "LOG_FILE not set, cannot log ipsec restart output" 0
 		return 1
@@ -223,10 +244,15 @@ execute_ipsec_restart() {
 	restart_start_time=$(get_unix_timestamp)
 	# Use full path to ipsec if available, otherwise rely on PATH
 	local ipsec_cmd="${_RECOVERY_IPSEC_PATH:-ipsec}"
-	# Capture exit code explicitly to avoid PIPESTATUS being cleared
-	# PIPESTATUS[0] = exit code of first command in pipe (ipsec), not tee
-	"$ipsec_cmd" restart 2>&1 | tee -a "$LOG_FILE"
-	local ipsec_exit_code=${PIPESTATUS[0]}
+	# An unwritable log must not prevent the restart: bash skips a command whose redirection fails
+	local ipsec_output_file="$LOG_FILE"
+	[[ -w "$LOG_FILE" ]] || ipsec_output_file=/dev/null
+	local ipsec_exit_code=0
+	_run_ipsec_command "$ipsec_cmd" restart >>"$ipsec_output_file" || ipsec_exit_code=$?
+	if [[ $ipsec_exit_code -eq 124 ]] || [[ $ipsec_exit_code -eq 137 ]]; then
+		handle_error "ERROR" "$location_name" "ipsec restart timed out after ${IPSEC_COMMAND_TIMEOUT}s; IPsec may be stopped" 0
+		return 1
+	fi
 	if [[ $ipsec_exit_code -ne 0 ]]; then
 		# Note: execute_ipsec_restart doesn't have access to internal_peer_ip, and location_name is already in log prefix
 		handle_error "ERROR" "$location_name" "Failed to restart IPsec service (exit code: $ipsec_exit_code)" 0

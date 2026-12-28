@@ -30,7 +30,7 @@ This document tracks bugs and potential issues that have been reviewed and deter
 **Issue**: On the fallback path, atomic file creation has TOCTOU windows between check, read, and create. The primary flock path opens the lockfile with `exec 9<>"$LOCKFILE"` without truncating until after `flock -n` succeeds (lines 373-379), which mitigates the older pre-flock truncation race.
 
 **Why Acceptable**:
-- Primary flock path (UDM default): pre-check reads PID before open/flock (302-314); content is written only after lock acquisition (379)
+- Primary flock path (UDM default): the PID in the file is read for log messages only, and `flock` alone decides; content is written only after lock acquisition
 - Fallback is used only when `flock` is unavailable (rare on UDM OS 4.3+); documented TOCTOU limits at lines 417-435
 - Even if another process reads between open and flock, it sees prior lock content, not an empty file
 - Impact is minimal: duplicate-start attempts exit via conflict handling (correct behavior)

@@ -2,9 +2,18 @@
 
 All notable changes to the UDM VPN Monitor project will be documented in this file.
 
-## Unreleased
+## 0.9.0 - 2026-12-27
 
 ### Fixed
+- **Healthy tunnel deleted when the first internal IP is down**: The primary xfrm check pinged only the first internal IP. It now uses all internal IPs with the 30% threshold, like the optional ping check.
+- **`start` had no effect while the wrapper was running**: `NO_ESCALATE` from observe-only stayed in the environment of `vpn-monitor-wrapper.sh`, so every monitor it started kept suppressing recovery.
+- **Leftover lockfile could stop monitoring**: A lockfile whose PID had been reused by another process made every run exit with "already running". With `flock`, only the lock itself decides now.
+- **IPsec session keys in logs**: `log_message()` removes key values from `ip xfrm state` output (`redact_xfrm_keys()` in `lib/common.sh`), and `anonymize-logs.sh` removes them from existing logs.
+- **Observe-only used up the restart limit**: Suppressed Tier 3 restarts were recorded for rate limiting and could block real recovery after `start`. They are no longer recorded.
+- **IPsec daemon kept the monitor's lock**: `ipsec reload` and `ipsec restart` now run without the lock's file descriptor, so a daemon they start cannot make later runs exit with "already running".
+- **Hanging `ipsec reload` or `ipsec restart` stopped monitoring**: Both commands now have a time limit of 60 seconds (`IPSEC_COMMAND_TIMEOUT` in `lib/recovery/constants.sh`).
+- **One dead site could cut all tunnels up to 20 times an hour**: While another location is healthy, at most 3 complete restarts (`ipsec restart`) per window are allowed. After that the monitor logs a warning and goes on monitoring. If all locations fail after that many restarts, the next one waits until the last is 5 minutes old, so that slowly reconnecting tunnels do not lift the limit. New optional setting `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS` (default 3, range 1-20). See ADR-0008.
+- **Resets of one tunnel used up the restart limit**: At Tier 3 they now count toward the Tier 2 limit (`MAX_TIER2_RECOVERIES_PER_WINDOW`), so they continue when complete restarts are used up.
 - **Location scan starvation**: `process_locations()` sorts location names and rotates the start index via `${STATE_DIR}/location_scan_offset` (advanced at the start of each run) so slow or incomplete cycles do not always re-check the same first locations.
 
 ### Added

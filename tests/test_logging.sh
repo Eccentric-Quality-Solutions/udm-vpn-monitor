@@ -320,3 +320,31 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	chmod 755 "${TEST_DIR}/logs" 2>/dev/null || true
 	remove_mock_from_path
 }
+
+# bats test_tags=category:unit,priority:critical
+@test "log_message removes IPsec session keys from xfrm output" {
+	# Purpose: SA blocks from "ip xfrm state" are logged for diagnostics and contain the session keys
+	# Expected: Algorithm, SPI and addresses stay; key values reach neither the log nor stderr
+	# Importance: Logs are collected centrally and shared; the keys decrypt captured traffic
+	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
+	source "${BATS_TEST_DIRNAME}/../lib/logging.sh"
+	local sa_block
+	sa_block=$(printf '%s\n' "src 192.0.2.10 dst 203.0.113.5" \
+		"	proto esp spi 0xc1000005 reqid 1 mode tunnel" \
+		"	auth-trunc hmac(sha256) 0xaaaa1111 128" \
+		"	auth hmac(sha1) 0xaaaa2222" \
+		"	enc cbc(aes) 0xaaaa3333" \
+		"	aead rfc4106(gcm(aes)) 0xaaaa4444 128")
+
+	run log_message "WARNING" "NYC" "SA block:\n$sa_block"
+	assert_success
+	refute_output --partial "0xaaaa"
+	# One-line form, as in the "output preview" messages
+	log_message "INFO" "NYC" "output preview: $(tr '\n' ';' <<<"$sa_block")"
+
+	run cat "$LOG_FILE"
+	refute_output --partial "0xaaaa"
+	assert_output --partial "spi 0xc1000005"
+	assert_output --partial "auth-trunc hmac(sha256) <key removed> 128"
+	assert_output --partial "aead rfc4106(gcm(aes)) <key removed> 128"
+}

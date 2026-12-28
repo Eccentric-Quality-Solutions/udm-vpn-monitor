@@ -509,6 +509,14 @@ anonymize_log_file() {
 	temp_stage=$(mktemp)
 	cp "$input_file" "$temp_stage"
 
+	# Stage 0: IPsec session keys (logs of older versions contain them)
+	if ! redact_xfrm_keys <"$temp_stage" >"${temp_stage}.2"; then
+		echo "ERROR: Failed to remove IPsec keys" >&2
+		rm -f "$temp_stage" "${temp_stage}.2"
+		return 1
+	fi
+	mv "${temp_stage}.2" "$temp_stage"
+
 	# Stage 1: hostnames
 	if [[ -s "$hostname_sed_script" ]]; then
 		sed -Ef "$hostname_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null || true

@@ -2490,7 +2490,7 @@ These lessons should be applied systematically in future development and code re
 
 **Note:** Many of these lessons have been consolidated into actionable patterns in `CODE_PATTERNS.md`. For current coding patterns and best practices, refer to `CODE_PATTERNS.md`. This document preserves the historical context of how patterns were discovered.
 
-**Sections 1–29** (plus **20a**, **21a**) are full write-ups above. **Items 30–49** below are summary-only; bash gotchas **39–41**, **45**, **47–49** → [BASH_CODING_GUIDE.md](BASH_CODING_GUIDE.md#review-discovered-bash-gotchas); **42**, **46** → `CODE_PATTERNS.md` (path resolution, SSH ControlMaster).
+**Sections 1–29** (plus **20a**, **21a**) are full write-ups above. **Items 30–55** below are summary-only; bash gotchas **39–41**, **45**, **47–49** → [BASH_CODING_GUIDE.md](BASH_CODING_GUIDE.md#review-discovered-bash-gotchas); **42**, **46** → `CODE_PATTERNS.md` (path resolution, SSH ControlMaster).
 
 1. **Always use abstraction layers consistently** - Don't construct paths directly, use abstraction functions
 2. **Always use validation functions instead of inline regex** - Validation functions provide consistent, secure validation (exception: trusted structured output — see `CODE_PATTERNS.md` XFRM regex helpers)
@@ -2569,5 +2569,7 @@ These lessons should be applied systematically in future development and code re
 52. **Shared stop helpers before destructive uninstall** - Long-running helpers (monitor wrapper) can keep executing after cron is removed if uninstall only deletes files. Stop processes that hold PID/lock files under `STATE_DIR` **before** removing the install tree; share the helper between the control CLI and uninstall so behavior does not drift. Example: `lib/control/wrapper_control.sh` + `uninstall.sh` (2026-07-19).
 
 53. **Package/install must ship sibling libs with CLI scripts** - Relocating or listing entry scripts (e.g. `manage/deploy-to-udm.sh`) without their sourced helpers (`manage/lib/ssh_control.sh`) produces a zip that looks complete but fails at runtime when sourced. Treat controller helpers as a module directory in `prepare_install_package.sh` (`MODULE_DIRS`) and copy them in `install.sh` alongside the CLIs. Example: promote-manage-to-top-level review (2026-07-19).
+54. **Do not pipe a command that has a time limit and can start a daemon** - The daemon keeps the pipe open, so `timeout 60 cmd | tee log` waits until the daemon ends. Append to the file instead, and close the lock's descriptor (`9>&-`)
+55. **Check whether an action changes the state that decides about the next action** - `ipsec restart` makes healthy tunnels fail, so a limit based on "other sites are healthy" lifted itself. Simulate several cycles with slow recovery, not only one call
 
 

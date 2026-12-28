@@ -3,7 +3,7 @@
 # State file management for UDM VPN Monitor
 # Handles failure counters, rate limiting, restart tracking, and related global/per-peer state
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 # This file sources modular state management components:
 #   - state_paths.sh: Path generation and sanitization

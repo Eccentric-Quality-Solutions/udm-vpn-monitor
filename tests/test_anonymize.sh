@@ -1356,6 +1356,22 @@ EOF
 	anonymize_assert_help_h "$ANONYMIZE_LOGS_SCRIPT"
 }
 
+# bats test_tags=category:unit,priority:critical,anonymize:logs
+@test "anonymize-logs.sh removes IPsec session keys" {
+	# Logs written by older versions contain the keys, so the anonymizer has to remove them too
+	local input_file="${TEST_DIR}/vpn-monitor.log"
+	printf '%s\n' "[2026-01-20 10:00:00] [INFO] NYC: SA block:" \
+		"	proto esp spi 0xc1000005 reqid 1 mode tunnel" \
+		"	auth-trunc hmac(sha256) 0xaaaa1111 128" \
+		"	enc cbc(aes) 0xaaaa3333" >"$input_file"
+
+	run bash "$ANONYMIZE_LOGS_SCRIPT" -i "$input_file" -m "${TEST_DIR}/mapping"
+	assert_success
+	refute_output --partial "0xaaaa"
+	assert_output --partial "enc cbc(aes) <key removed>"
+	assert_output --partial "spi 0xc1000005"
+}
+
 # bats test_tags=category:unit,anonymize:logs
 @test "anonymize-logs.sh exits with error if input file not found" {
 	anonymize_assert_input_file_not_found "$ANONYMIZE_LOGS_SCRIPT" "${TEST_DIR}/nonexistent.log"

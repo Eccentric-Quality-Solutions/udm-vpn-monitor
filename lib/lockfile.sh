@@ -3,7 +3,7 @@
 # Lockfile management for UDM VPN Monitor
 # Handles flock-based and fallback lockfile mechanisms to prevent concurrent execution
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # shellcheck source=lib/common.sh
@@ -299,18 +299,12 @@ acquire_lockfile_flock() {
 	local main_func="$1"
 	shift
 
-	# Save existing lockfile info BEFORE entering subshell (before open/flock)
-	# This allows us to:
-	# 1. Report the correct PID in conflict messages
-	# 2. Exit early if another instance is running (avoid competing for their lockfile)
+	# Save the PID from an existing lockfile BEFORE open/flock, for log messages only.
+	# Do not decide by it: after a power cut the lockfile stays and its PID may belong to an
+	# unrelated process. Only flock tells whether another instance is running.
 	local existing_pid=""
 	if file_exists_and_readable "$LOCKFILE"; then
 		existing_pid=$(extract_lockfile_pid "$LOCKFILE" 2>/dev/null || echo "")
-		# If lockfile has a running PID, exit immediately
-		# Avoids opening the path and competing with a known-live instance
-		if [[ -n "$existing_pid" ]] && is_process_running "$existing_pid"; then
-			log_and_exit_lockfile_conflict "$existing_pid"
-		fi
 	fi
 
 	# Use subshell to isolate traps and ensure cleanup
@@ -379,11 +373,11 @@ acquire_lockfile_flock() {
 			echo "$(get_unix_timestamp):$$" >"$LOCKFILE"
 			lock_acquired=1
 
-			# If a predecessor's pid was present but not running, we just reclaimed
+			# If a predecessor's pid was present, we just reclaimed
 			# a stale lockfile via flock instead of the old "rm + retry" dance. Log
 			# that fact so the stale-reclaim signal isn't lost.
 			if [[ -n "$existing_pid" ]]; then
-				log_message "INFO" "SYSTEM" "Reclaimed stale lockfile (previous PID was: $existing_pid, no longer running)"
+				log_message "INFO" "SYSTEM" "Reclaimed stale lockfile (previous PID was: $existing_pid, lock not held)"
 			fi
 
 			# Run main function and capture its exit code
@@ -395,8 +389,8 @@ acquire_lockfile_flock() {
 			fi
 		else
 			# A failed flock means another live process holds the lock on this inode.
-			# Do not remove the path here, even if pre-checks considered the old
-			# file stale; a racing winner may have just reused that stale inode.
+			# Do not remove the path here, even if the old file
+			# looks stale; a racing winner may have just reused that stale inode.
 			log_and_exit_lockfile_conflict "${existing_pid:-}"
 		fi
 

@@ -63,6 +63,39 @@ EOF
 	assert [ "${n:-0}" -ge 1 ]
 }
 
+# bats test_tags=category:integration,priority:critical
+@test "vpn-monitor-wrapper.sh stops suppressing recovery when observe-only changes to running" {
+	# Purpose: The wrapper outlives a mode change, so observe-only must not stick to the monitors it starts
+	# Expected: NO_ESCALATE is not in the monitor's environment, neither before nor after the change
+	#           (the monitor reads the mode itself)
+	# Importance: Otherwise "vpn-monitor-control.sh start" reports running but recovery never happens
+	local inst="${TEST_DIR}/wrapper-mode-change"
+	mkdir -p "${inst}/state" "${inst}/logs" "${inst}/bin"
+	echo "MONITOR_INTERVAL=10" >"${inst}/vpn-monitor.conf"
+	setup_operating_mode_fixture "observe-only" "0" "" "test" "${inst}/state"
+	cp "$WRAPPER_SCRIPT" "${inst}/vpn-monitor-wrapper.sh"
+	cp -r "${BATS_TEST_DIRNAME}/../lib" "${inst}/lib"
+
+	# The monitor records its environment; its first run also switches the mode to running.
+	# The third run ends the wrapper.
+	local env_file="${TEST_DIR}/monitor_env"
+	cat >"${inst}/vpn-monitor.sh" <<EOF
+#!/bin/bash
+echo "NO_ESCALATE=\${NO_ESCALATE:-unset}" >>"${env_file}"
+sed -i 's/observe-only/running/' "${inst}/state/operating_mode"
+[[ \$(wc -l <"${env_file}") -lt 3 ]] || kill -TERM "\$PPID"
+EOF
+	printf '#!/bin/bash\nexec /bin/sleep 0.05\n' >"${inst}/bin/sleep"
+	chmod +x "${inst}/vpn-monitor.sh" "${inst}/bin/sleep"
+
+	PATH="${inst}/bin:${PATH}" run timeout 20 env -u NO_ESCALATE bash "${inst}/vpn-monitor-wrapper.sh"
+	assert_success
+
+	run cat "$env_file"
+	assert_line --index 2 "NO_ESCALATE=unset"
+	refute_output --partial "NO_ESCALATE=1"
+}
+
 # bats test_tags=category:unit
 @test "vpn-monitor-wrapper.sh exits without running monitor when paused" {
 	local inst="${TEST_DIR}/wrapper-pause"

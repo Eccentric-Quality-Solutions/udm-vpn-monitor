@@ -1571,6 +1571,26 @@ EOF
 	assert_output "3"
 }
 
+# bats test_tags=category:unit,priority:high
+@test "restart limit default is the same in the schema, template and installer" {
+	# Purpose: Test verifies that every place that supplies the default agrees on 20
+	# Expected: Schema, vpn-monitor.conf and the values in install.sh all give 20
+	# Importance: Otherwise the limit depends on how the monitor was installed (ADR-0008)
+	local repo="${BATS_TEST_DIRNAME}/.."
+	source "${repo}/lib/config_schema.sh"
+
+	run get_config_default "MAX_RESTARTS_PER_WINDOW"
+	assert_success
+	assert_output "20"
+
+	run grep -E '^MAX_RESTARTS_PER_WINDOW=' "${repo}/vpn-monitor.conf"
+	assert_output "MAX_RESTARTS_PER_WINDOW=20"
+
+	run grep -E '^MAX_RESTARTS_PER_WINDOW=[0-9]|"MAX_RESTARTS_PER_WINDOW" 2>/dev/null \|\| echo' "${repo}/install.sh"
+	assert_output --partial '|| echo "20")'
+	assert_output --partial "MAX_RESTARTS_PER_WINDOW=20"
+}
+
 # bats test_tags=category:unit
 @test "get_config_default returns empty string for variable without default" {
 	# Purpose: Test verifies that get_config_default function returns empty string for variables without defaults
@@ -3017,9 +3037,10 @@ source_lockfile_module() {
 
 	source_lockfile_module
 
-	# Create lockfile with current PID (simulating running process)
+	# Hold the lock from this process (simulating another instance)
 	echo "$(date +%s):$$" >"$LOCKFILE"
-	touch "$LOCKFILE"
+	exec 8<>"$LOCKFILE"
+	flock -n 8
 
 	# Test function (should not be executed)
 	#
@@ -3032,6 +3053,7 @@ source_lockfile_module() {
 
 	# Run acquire_lockfile_flock - should detect conflict and exit
 	run acquire_lockfile_flock test_main_func
+	exec 8>&-
 
 	# Should exit with code 0 (graceful exit, not error)
 	assert_success

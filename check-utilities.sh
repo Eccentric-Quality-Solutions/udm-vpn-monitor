@@ -3,7 +3,7 @@
 # UDM Utility Availability Checker
 # Checks whether required Linux utilities are available on the system
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 set -euo pipefail

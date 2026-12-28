@@ -3,7 +3,7 @@
 # XFRM detection functions for UDM VPN Monitor
 # Handles xfrm state parsing, byte counter detection, and SA checking
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # Source constants for magic numbers
@@ -1019,7 +1019,7 @@ detect_sa_rekey() {
 #
 # Note:
 #   Requires get_peer_state, set_peer_state from state.sh
-#   Requires check_ping_connectivity from detection.sh
+#   Requires check_ping_multiple_ips from detection.sh
 #   Uses simple heuristics: bytes increasing = healthy, bytes not increasing + ping fails = broken
 #   If rekey detected, byte counter baseline is reset and check passes
 #   Uses abstraction layer for state management
@@ -1055,7 +1055,7 @@ log_keepalive_suggestion() {
 # $2: current_bytes (string) - Current byte count from xfrm state
 # $3: external_peer_ip (string) - Peer IP (external)
 # $4: current_spi (string, optional) - Current SPI for rekey detection
-# $5: internal_peer_ip (string, optional) - Internal peer IP for display
+# $5: internal_peer_ip (string, optional) - Internal peer IP(s), space-separated; healthy if at least 30% answer
 # $6: diagnostic_var (string, optional) - Variable name for diagnostics
 #
 # Returns:
@@ -1112,8 +1112,8 @@ check_byte_counters() {
 				local local_ip
 				local_ip=$(get_local_ip_for_ping)
 				# Check ping connectivity to determine if VPN is healthy despite zero bytes
-				# Errors are logged by check_ping_connectivity, so we don't suppress stderr
-				if check_ping_connectivity "$internal_peer_ip" "$local_ip"; then
+				# Errors are logged by check_ping_multiple_ips, so we don't suppress stderr
+				if check_ping_multiple_ips "$internal_peer_ip" "$local_ip" "$location_name"; then
 					# Ping succeeds - VPN is healthy but idle (newly established or idle)
 					# last_bytes updated by caller after failure type detection
 					set_peer_state_non_critical "$location_name" "$external_peer_ip" "idle_detected" "1"
@@ -1159,8 +1159,8 @@ check_byte_counters() {
 			local local_ip
 			local_ip=$(get_local_ip_for_ping)
 			# Check ping connectivity
-			# Errors are logged by check_ping_connectivity, so we don't suppress stderr
-			if ! check_ping_connectivity "$internal_peer_ip" "$local_ip"; then
+			# Errors are logged by check_ping_multiple_ips, so we don't suppress stderr
+			if ! check_ping_multiple_ips "$internal_peer_ip" "$local_ip" "$location_name"; then
 				# Ping fails even though bytes are increasing - routing issue
 				local failure_reason="bytes increasing ($current_bytes, was $last_bytes) but ping check failed"
 				if [[ -n "$diagnostic_var" ]]; then
@@ -1185,8 +1185,8 @@ check_byte_counters() {
 			local local_ip
 			local_ip=$(get_local_ip_for_ping)
 			# Check ping connectivity
-			# Errors are logged by check_ping_connectivity, so we don't suppress stderr
-			if check_ping_connectivity "$internal_peer_ip" "$local_ip"; then
+			# Errors are logged by check_ping_multiple_ips, so we don't suppress stderr
+			if check_ping_multiple_ips "$internal_peer_ip" "$local_ip" "$location_name"; then
 				# Ping succeeds - tunnel is idle but healthy
 				# last_bytes updated by caller after failure type detection
 				set_peer_state_non_critical "$location_name" "$external_peer_ip" "idle_detected" "1"
@@ -1242,8 +1242,8 @@ check_byte_counters() {
 		local local_ip
 		local_ip=$(get_local_ip_for_ping)
 		# Check ping connectivity
-		# Errors are logged by check_ping_connectivity, so we don't suppress stderr
-		if check_ping_connectivity "$internal_peer_ip" "$local_ip"; then
+		# Errors are logged by check_ping_multiple_ips, so we don't suppress stderr
+		if check_ping_multiple_ips "$internal_peer_ip" "$local_ip" "$location_name"; then
 			# Ping succeeds - tunnel is idle but healthy
 			# last_bytes updated by caller after failure type detection
 			set_peer_state_non_critical "$location_name" "$external_peer_ip" "idle_detected" "1"
@@ -1278,7 +1278,7 @@ check_byte_counters() {
 #
 # Arguments:
 #   $1: External peer IP address (used for xfrm state checks)
-#   $2: Internal peer IP address (optional, used for ping checks in idle detection)
+#   $2: Internal peer IP address(es) (optional, space-separated, used for ping checks in idle detection)
 #   $3: Location name (required, used for state file naming and passed to check_byte_counters)
 #   $4: Diagnostic variable name (optional, if provided, diagnostic message is stored here instead of logging)
 #   $5: SA existence output variable name (optional, if provided, SA existence state (0 or 1) is stored here)
@@ -1423,7 +1423,7 @@ check_xfrm_status() {
 			local local_ip
 			local_ip=$(get_local_ip_for_ping)
 			# Check ping connectivity to determine if VPN is healthy despite missing byte counters
-			if check_ping_connectivity "$internal_peer_ip" "$local_ip" 2>/dev/null; then
+			if check_ping_multiple_ips "$internal_peer_ip" "$local_ip" "$location_name" 2>/dev/null; then
 				# Ping succeeds - VPN is likely healthy but byte counters unavailable
 				# Treat as "idle but healthy" similar to check_byte_counters logic
 				set_peer_state_non_critical "$location_name" "$external_peer_ip" "idle_detected" "1"
@@ -1677,7 +1677,7 @@ check_ipsec_phase2() {
 #
 # Arguments:
 #   $1: External peer IP address (external/public IP of remote VPN gateway)
-#   $2: Internal peer IP address (optional, used for idle detection via ping checks)
+#   $2: Internal peer IP address(es) (optional, space-separated, used for idle detection via ping checks)
 #   $3: Location name (required, used for state file naming and passed to check_xfrm_status)
 #   $4: Diagnostic variable name (optional, if provided, diagnostic message is stored here instead of logging)
 #   $5: SA existence output variable name (optional, if provided, SA existence state (0 or 1) is stored here)

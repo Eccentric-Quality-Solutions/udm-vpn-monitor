@@ -29,7 +29,7 @@ Without rate limiting:
 ## Decision
 We will implement rate limiting for both Tier 2 and Tier 3 recovery:
 
-**Tier 3 (full restart):** Three-parameter system (unchanged)
+**Tier 3 (full restart):** Four-parameter system (the fourth, for healthy peers, was added 2026-12-27)
 1. **Sliding Window Rate Limiting**: Limit the number of Tier 3 (full restart) actions within a configurable time window
 2. **Minimum Restart Interval**: Enforce minimum spacing between consecutive restarts to prevent rapid-fire restarts
 3. **Cooldown Deprecated**: Cooldown mechanism removed (replaced by minimum interval, which allows monitoring to continue)
@@ -60,7 +60,7 @@ We will implement rate limiting for both Tier 2 and Tier 3 recovery:
 
 ## Implementation Details
 
-### Three-Parameter Rate Limiting System
+### Four-Parameter Rate Limiting System
 
 **1. Maximum Restarts Per Window** (`MAX_RESTARTS_PER_WINDOW`):
 - **Type**: Integer
@@ -89,6 +89,12 @@ We will implement rate limiting for both Tier 2 and Tier 3 recovery:
   - `30` = 30-second minimum (allows rapid recovery but prevents thrashing)
   - `40` = 40-second minimum (default, allows rapid recovery but prevents thrashing)
   - `60` = 1-minute minimum (more conservative, gives tunnels more time to stabilize)
+
+**4. Maximum Full Restarts With Healthy Peers** (`MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS`, added 2026-12-27):
+- **Type**: Integer
+- **Range**: 1-20
+- **Default**: 3
+- **Description**: Replaces `MAX_RESTARTS_PER_WINDOW` while another location is healthy (failure count below `TIER2_THRESHOLD`), or may still be reconnecting after a restart less than 5 minutes ago. The coordinator bypass does not apply then.
 
 ### Rate Limit Check Logic
 
@@ -123,7 +129,7 @@ We will implement rate limiting for both Tier 2 and Tier 3 recovery:
 - **Restart Tracking**: `state/restart_count` file (Unix timestamps, one per line)
   - Records Tier 3 recovery actions only:
     - Full IPsec restarts (`ipsec restart`) that affect all tunnels
-    - Successful xfrm-based per-connection recovery (when enabled)
+    - Does NOT record xfrm-based per-connection recovery (recorded in `state/tier2_recovery_count`, also at Tier 3)
     - Does NOT record Tier 1 (logging) or Tier 2 (surgical cleanup) actions
   - Timestamps are sorted numerically when read (handles unsorted files, clock skew, etc.)
   - Automatically cleans up entries older than 24 hours
@@ -182,6 +188,17 @@ We will implement rate limiting for both Tier 2 and Tier 3 recovery:
   - `COOLDOWN_MINUTES` removed (replaced by `MIN_RESTART_INTERVAL_SECONDS`)
   - Migration logic removed - users must update config files manually
   - See CHANGELOG.md for migration instructions
+- **2026-12-27**: Separate limits for selective and complete resets:
+  - Problem: one site that stayed down could cut all tunnels up to 20 times an hour, and selective resets of one tunnel used up the same limit
+  - A reset of a single tunnel at Tier 3 now uses the Tier 2 limit; only `ipsec restart` uses `restart_count`
+  - The Tier 2 limit is checked only if the tunnel has an SA to reset, so it cannot hold back the restart for a dead site
+  - While another location is healthy, at most `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS` complete restarts are allowed; after that the monitor logs a warning and goes on monitoring
+  - Failures below `TIER2_THRESHOLD` still count as healthy, because `ipsec restart` itself makes healthy locations fail for a moment
+  - Healthy locations can take longer to reconnect. After that number of restarts, the monitor therefore believes that all locations are down only when the last restart is 5 minutes old (`FULL_RESTART_SETTLE_SECONDS`). Without this, a simulation with 90 seconds to reconnect gave 17 restarts in 12 minutes instead of 3
+  - Cost: in a real outage of all locations, the first 3 restarts come quickly, then about one every 5 minutes
+  - Rejected: `MAX_RESTARTS_PER_WINDOW=1`. It is too strict, because it also slows down recovery when all sites are down
+  - The default of 3 and the 5 minutes are estimates and should be checked on a real UDM
+- **2026-12-27**: Observe-only runs no longer record a restart, so they do not use up the limit
 
 ## References
 - ARCHITECTURE.md: "Key Design Decisions #8: Rate Limiting"

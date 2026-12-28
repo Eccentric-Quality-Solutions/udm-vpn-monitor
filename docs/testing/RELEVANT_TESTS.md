@@ -2,7 +2,7 @@
 
 **Purpose**: When you change code, run the **relevant** tests for that change—not the full test suite. The full suite is for CI and pre-release; during development and code reviews, run only the tests that cover what you changed.
 
-**Last updated**: 2026-04-26
+**Last updated**: 2026-12-27
 
 **Integration tests on developer/CI hosts:** If `check_system_resources` sees critically low disk space, `vpn-monitor.sh` can exit before VPN logic. Multi-run tests that drive the real monitor entrypoint should set `ENABLE_RESOURCE_MONITORING=0` in fixture config when the goal is to exercise detection/recovery (see `tests/test_cron_cycle_e2e.sh`).
 
@@ -55,12 +55,13 @@ Use this table to choose which test files to run for a given path or area. When 
 | **lib/detection/network_validation.sh** | `test_detection_network_partition.sh`, `test_detection.sh`, `test_config_validation.sh`, `test_ping_command_building.sh` |
 | **lib/detection/system_wide_failure.sh** | `test_detection_system_wide_failure.sh`, `test_system_wide_failure_coordination.sh` |
 | **lib/recovery.sh** (compat layer) | Any `test_recovery*.sh` |
-| **lib/recovery/recovery_orchestration.sh** | `test_recovery_orchestration_determine_action.sh`, `test_recovery_orchestration_execute_xfrm_fallback.sh`, `test_recovery.sh` |
+| **lib/recovery/recovery_orchestration.sh** | `test_recovery_orchestration_determine_action.sh`, `test_recovery_orchestration_execute_xfrm_fallback.sh`, `test_recovery_rate_limiting.sh`, `test_recovery_tier3.sh`, `test_recovery.sh` |
 | **lib/recovery/xfrm_recovery.sh** | `test_recovery.sh`, `test_retry_xfrm_recovery.sh`, `test_xfrm_sa_management.sh`, `test_recovery_tier2.sh`, `test_recovery_tier3.sh` |
 | **lib/recovery/ipsec_recovery.sh** | `test_recovery.sh`, `test_recovery_tier2.sh`, `test_recovery_tier3.sh` |
 | **lib/recovery/recovery_verification.sh** | `test_recovery.sh`, `test_recovery_state.sh` |
 | **lib/recovery/recovery_state.sh** | `test_recovery_state.sh`, `test_recovery.sh` |
 | **lib/state/global_state.sh** (`read_validated_state_file`, `write_validated_state_file`) | `test_validated_state_file.sh`, `test_state.sh`, `test_state_atomic_write_failures.sh` |
+| **lib/state/global_state.sh** (`check_rate_limit`, `check_tier2_rate_limit`) | `test_recovery_rate_limiting.sh`, `test_recovery_tier3.sh`, `test_rapid_state_changes.sh`, `test_helper_functions.sh` |
 | **lib/state.sh**, **lib/state/** | `test_state.sh`, `test_state_location.sh`, `test_state_concurrent_updates.sh`, `test_state_atomic_write_failures.sh`, `test_state_network_partition_stats.sh`, `test_state_resource_monitoring_stats.sh`, `test_rapid_state_changes.sh`, `test_validated_state_file.sh` |
 | **lib/lockfile.sh** | `test_lockfile.sh` |
 | **lib/logging.sh** | `test_logging.sh`, `test_logging_prefix.sh` |

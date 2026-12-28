@@ -64,7 +64,6 @@ grep -E 'Attempting surgical SA cleanup|Attempting IPsec restart|Executing ipsec
 | Detection (`ip xfrm`, `ipsec status`, optional ping) | Reads + optional ping traffic |
 | Failure-count / byte-counter state updates | State files change |
 | Tier 1: `Logging VPN failure` | Log only |
-| Tier 3 fake path may still `record_restart` | Rate-limit bookkeeping only — **no** `ipsec restart` |
 | `vpn-keepalive` (if enabled) | Injects keepalive traffic independently of mode |
 | Config validation / LAN IP ensure (at load) | May add `LOCAL_UDM_IP` on br0 if ping path requires it |
 

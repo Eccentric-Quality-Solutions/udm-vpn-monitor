@@ -297,7 +297,7 @@ flowchart TD
 
 - **Cron Persistence Check**: Performed once per run (tracked via `.cron_checked` file) after the network partition check. Detects if cron jobs were removed during system upgrades (common after UniFi OS updates). Logs warnings but doesn't fail execution - this is a diagnostic check to help users detect configuration loss.
 
-- **Rate Limiting (not cooldown)**: There is no global cooldown that skips monitoring. Tier 2 recovery is gated by `check_tier2_rate_limit()` inside `surgical_cleanup()`; Tier 3 by `check_rate_limit()` inside `full_restart()`. Both use sliding-window timestamp files (`tier2_recovery_count`, `restart_count`) and minimum intervals (`MIN_TIER2_INTERVAL_SECONDS`, `MIN_RESTART_INTERVAL_SECONDS`). When rate-limited, **only that location's recovery is skipped**; the script continues for other locations. During system-wide failures, the coordinator may bypass the Tier 3 window limit (not the minimum interval). Monitoring continues on every run. See [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md) and [Rate Limiting](#rate-limiting-staterestart_count) below.
+- **Rate Limiting (not cooldown)**: There is no global cooldown that skips monitoring. Tier 2 recovery is gated by `check_tier2_rate_limit()` inside `surgical_cleanup()`; Tier 3 inside `full_restart()`, by `check_tier2_rate_limit()` for the reset of a single tunnel and by `check_rate_limit()` for `ipsec restart`. Both use sliding-window timestamp files (`tier2_recovery_count`, `restart_count`) and minimum intervals (`MIN_TIER2_INTERVAL_SECONDS`, `MIN_RESTART_INTERVAL_SECONDS`). When rate-limited, **only that location's recovery is skipped**; the script continues for other locations. During system-wide failures, the coordinator may bypass the Tier 3 window limit (not the minimum interval). Monitoring continues on every run. See [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md) and [Rate Limiting](#rate-limiting-staterestart_count) below.
 
 - **Ping Check** (enabled by default): When `ENABLE_PING_CHECK=1`, ping runs for every location (target = internal IP(s) or external IP). Ping failure is treated as VPN failed (routing_issue) and counts toward the recovery threshold; the diagram’s "Ping Success?" → No leads to VPN Failed.
 
@@ -899,22 +899,25 @@ Each peer's monitoring and recovery actions operate completely independently.
 - **Purpose**: Prevents restart loops and excessive restarts if VPN has persistent issues
 - **Mechanism**: Tracks Unix timestamps (one per line) of Tier 3 recovery actions only
   - Records full IPsec restarts (`ipsec restart`) that affect all tunnels
-  - Also records successful xfrm-based per-connection recovery (when enabled)
+  - Does NOT record xfrm-based per-connection recovery; that counts as a Tier 2 recovery, also at Tier 3
   - Does NOT record Tier 1 (logging) or Tier 2 (surgical cleanup) actions
   - Automatically cleans up entries older than 24 hours
-- **Configuration**: Three parameters work together:
+- **Configuration**: Four parameters work together:
   - `MAX_RESTARTS_PER_WINDOW`: Maximum number of restarts allowed (default: 20, range: 1-20)
+  - `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS`: Lower maximum while another location is healthy (default: 3, range: 1-20)
   - `RATE_LIMIT_WINDOW_MINUTES`: Time window for rate limit (default: 60, range: 5-1440)
   - `MIN_RESTART_INTERVAL_SECONDS`: Minimum time between restarts (default: 40, range: 0-300)
 - **Behavior**: 
   - Uses sliding window: counts restarts in last N minutes from current time
   - Checks minimum interval first (prevents rapid-fire restarts)
-  - If limit exceeded, Tier 3 recovery actions are skipped until rate limit window expires
-  - **Coordinator bypass**: During system-wide failures, the designated coordinator location bypasses the window limit in `check_rate_limit()` (minimum interval still enforced) so a single recovery attempt can proceed during infrastructure outages; see [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md)
+  - If limit exceeded, full restarts are skipped until rate limit window expires; resets of a single tunnel continue
+  - Another location is healthy while its failure count is below `TIER2_THRESHOLD`
+  - After that lower maximum is reached, failures of all locations count only when the last restart is at least 5 minutes old (`FULL_RESTART_SETTLE_SECONDS`), because a restart itself makes them fail
+  - **Coordinator bypass**: During system-wide failures, the designated coordinator location bypasses the window limit in `check_rate_limit()` (minimum interval still enforced) so a single recovery attempt can proceed during infrastructure outages, unless another location is healthy; see [ADR-0008](../adr/0008-rate-limiting-and-cooldown-periods.md)
 
 **Tier 2 Rate Limiting** (`state/tier2_recovery_count`):
 - **Purpose**: Prevents excessive Tier 2 recovery loops (surgical cleanup, ipsec reload, xfrm per-connection)
-- **Mechanism**: Tracks Unix timestamps (one per line) of Tier 2 recovery actions
+- **Mechanism**: Tracks Unix timestamps (one per line) of Tier 2 recovery actions and of per-connection resets at Tier 3
   - Records successful xfrm-based per-connection recovery and ipsec reload
   - Automatically cleans up entries older than 24 hours
 - **Configuration**:

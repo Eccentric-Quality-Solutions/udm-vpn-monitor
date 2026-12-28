@@ -10,7 +10,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 set -euo pipefail
@@ -126,12 +126,14 @@ run_loop() {
 	fi
 
 	# Stopped/paused modes skip wrapper execution
-	if ! check_operating_mode; then
+	# Subshell: observe-only exports NO_ESCALATE, which must not outlive a mode change in this process.
+	# vpn-monitor.sh checks the mode itself.
+	if ! (check_operating_mode); then
 		exit 0
 	fi
 
 	while true; do
-		if ! check_operating_mode; then
+		if ! (check_operating_mode); then
 			exit 0
 		fi
 		if [[ -x "$MONITOR_SCRIPT" ]]; then

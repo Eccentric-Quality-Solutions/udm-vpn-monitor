@@ -200,10 +200,10 @@ EOF
 }
 
 # bats test_tags=category:high-risk,priority:high
-@test "tier 3: PIPESTATUS handling when restart command fails in pipe" {
-	# Purpose: Test verifies that PIPESTATUS is correctly handled when restart command fails in a pipe
-	# Expected: Script detects restart failure using PIPESTATUS (not tee exit code) and logs error message
-	# Importance: PIPESTATUS handling ensures restart failures are correctly detected when commands are piped
+@test "tier 3: failure of the restart command is detected" {
+	# Purpose: Test verifies that the exit code of ipsec restart is used although its output goes to the log
+	# Expected: Script detects restart failure and logs error message
+	# Importance: A failed restart must not be reported as a success
 	local config_file="${TEST_DIR}/vpn-monitor.conf"
 	setup_test_location_config "$config_file" \
 		"LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"" \
@@ -236,12 +236,11 @@ EOF
 	test_script=$(create_test_vpn_monitor_script "$VPN_MONITOR_SCRIPT" "${TEST_DIR}/vpn-monitor.sh" "$config_file" "$STATE_DIR" "$LOG_FILE")
 
 	run bash "$test_script"
-	# Allow exit code 0 (success) or 1 (warnings) - PIPESTATUS failure causes warnings
+	# Allow exit code 0 (success) or 1 (warnings) - restart failure causes warnings
 	if [[ $status -ne 0 ]] && [[ $status -ne 1 ]]; then
 		fail "Script exited with unexpected status: $status"
 	fi
 
-	# Should detect failure via PIPESTATUS (not tee exit code)
 	# The error message should be logged when restart fails
 	assert_file_exist "$LOG_FILE"
 	assert_log_contains_any "$LOG_FILE" "Failed to restart" "ERROR"
@@ -325,12 +324,10 @@ EOF
 }
 
 # bats test_tags=category:high-risk,priority:high
-@test "tier 3: restart command hangs (timeout scenario - not currently handled)" {
-	# Purpose: Test documents that timeout handling is not currently implemented for restart commands that hang
-	# Expected: Script hangs indefinitely if restart command hangs (test uses timeout to prevent infinite hang)
-	# Importance: Documents known limitation - timeout handling for hanging recovery commands is not implemented
-	# Note: This test documents that timeout handling is not currently implemented
-	# The script will hang if restart command hangs - this is a known limitation
+@test "tier 3: restart command that hangs does not block the script" {
+	# Purpose: Test verifies that a hanging ipsec restart cannot block the whole script
+	# Expected: Script ends by itself after IPSEC_COMMAND_TIMEOUT and logs the timeout
+	# Importance: A blocked script holds the lock, so no later run could monitor anything
 	local config_file="${TEST_DIR}/vpn-monitor.conf"
 	create_test_config "$config_file" \
 		"LOCATION_TEST_EXTERNAL=\"${TEST_PEER_IP}\"" \
@@ -339,7 +336,8 @@ EOF
 		"TIER2_THRESHOLD=3" \
 		"TIER3_THRESHOLD=5" \
 		"MAX_RESTARTS_PER_WINDOW=10" \
-		"RATE_LIMIT_WINDOW_MINUTES=60"
+		"RATE_LIMIT_WINDOW_MINUTES=60" \
+		"ENABLE_XFRM_RECOVERY=0"
 
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
 	local failure_counter
@@ -369,26 +367,10 @@ EOF
 	local test_script
 	test_script=$(create_test_vpn_monitor_script "$VPN_MONITOR_SCRIPT" "${TEST_DIR}/vpn-monitor.sh" "$config_file" "$STATE_DIR" "$LOG_FILE")
 
-	# Run with timeout to prevent test from hanging forever
-	# This documents that the script would hang without timeout handling
-	# Use timeout with --kill-after to ensure all child processes are killed
-	# Give script 0.5s to start and create log file, then timeout kills it
-	# Don't use --preserve-status so timeout returns 124 on timeout (we ignore exit code with || true)
-	PATH="${TEST_DIR}:${PATH}" timeout --kill-after=0.1 0.5 bash "$test_script" 2>/dev/null || true
-
-	# Clean up any remaining mock ipsec processes that might have escaped
-	pkill -f "${TEST_DIR}/ipsec.*restart" 2>/dev/null || true
-	sleep 0.1
-
-	# Current behavior: script hangs if restart command hangs
-	# This test documents the limitation - timeout handling is not implemented
-	# The test succeeds if timeout kills the process (expected behavior)
-	# Skip condition: Log file must be created by script before timeout kills it for test verification
-	# Log file should exist (created before timeout kills the script)
-	if [[ ! -f "$LOG_FILE" ]]; then
-		skip "Log file not created (script may have been killed before initialization at ${LOG_FILE}, test requires log file to verify timeout behavior)"
-	fi
-	assert_file_exist "$LOG_FILE"
+	# The outer timeout only ends the test if the script does hang; it then returns 124
+	IPSEC_COMMAND_TIMEOUT=1 run timeout --kill-after=1 30 bash "$test_script"
+	assert_not_equal "$status" 124
+	assert_file_contains "$LOG_FILE" "ipsec restart timed out after 1s"
 
 	remove_mock_from_path
 }
@@ -509,7 +491,7 @@ EOF
 # bats test_tags=category:high-risk,priority:medium
 @test "tier 3: execute_ipsec_restart fails gracefully when LOG_FILE is unset" {
 	# Purpose: Test verifies that execute_ipsec_restart validates LOG_FILE is set before using it
-	# Expected: Function returns error when LOG_FILE is unset, preventing tee command from failing silently
+	# Expected: Function returns error when LOG_FILE is unset, so that ipsec output is never lost silently
 	# Importance: Validation ensures clear error messages when required variables are missing, preventing silent failures
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
 
@@ -532,6 +514,171 @@ EOF
 	# Should return error message about LOG_FILE not being set
 	# handle_error writes ERROR messages to stderr, which is captured by run
 	assert_output --partial "LOG_FILE not set"
+
+	remove_mock_from_path
+}
+
+# ============================================================================
+# IPSEC COMMAND TIME LIMIT AND LOCK TESTS
+# ============================================================================
+
+# Mock ipsec whose daemon outlives the command, like the real one
+#
+# Arguments:
+#   $1: Redirections for the daemon, such as ">/dev/null 2>&1" (default: none,
+#       so that the daemon inherits stdout and stderr)
+#
+# Side effects:
+#   - Creates ${TEST_DIR}/ipsec; the daemon's PID goes to ${TEST_DIR}/daemon.pid
+mock_ipsec_leaving_daemon() {
+	cat >"${TEST_DIR}/ipsec" <<MOCK
+#!/bin/bash
+if [[ "\$1" == "restart" || "\$1" == "reload" ]]; then
+    sleep 20 ${1:-} 3>&- 4>&- &
+    echo \$! >"${TEST_DIR}/daemon.pid"
+fi
+exit 0
+MOCK
+	chmod +x "${TEST_DIR}/ipsec"
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "execute_ipsec_restart: hanging command is stopped and reported as failed" {
+	# Purpose: Test verifies that ipsec restart has a time limit and keeps its error output
+	# Expected: Function returns 1 soon after the limit, with the timeout and ipsec's stderr in the log
+	# Importance: A hanging command holds the lock, so no later run could monitor anything
+	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
+	export IPSEC_COMMAND_TIMEOUT=1
+	source_recovery_module
+	export LOG_FILE="${TEST_DIR}/logs/vpn-monitor.log"
+	mkdir -p "${TEST_DIR}/logs"
+
+	cat >"${TEST_DIR}/ipsec" <<'MOCK'
+#!/bin/bash
+echo "mock ipsec error text" >&2
+exec sleep 20 3>&- 4>&-
+MOCK
+	chmod +x "${TEST_DIR}/ipsec"
+	add_mock_to_path
+
+	local start=$SECONDS
+	run execute_ipsec_restart "${TEST_PEER_IP}" "TEST_LOCATION"
+	assert_failure
+	assert [ $((SECONDS - start)) -lt 10 ]
+	assert_file_contains "$LOG_FILE" "timed out after 1s"
+	assert_file_contains "$LOG_FILE" "mock ipsec error text"
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "execute_ipsec_reload: hanging reload is stopped and restart is tried" {
+	# Purpose: Test verifies that ipsec reload has a time limit
+	# Expected: The restart fallback runs soon after the limit and the function succeeds
+	# Importance: A hanging reload would hold the lock and stop all monitoring
+	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
+	export IPSEC_COMMAND_TIMEOUT=1
+	source_recovery_module
+	export LOG_FILE="${TEST_DIR}/logs/vpn-monitor.log"
+	mkdir -p "${TEST_DIR}/logs"
+
+	cat >"${TEST_DIR}/ipsec" <<'MOCK'
+#!/bin/bash
+[[ "$1" == "reload" ]] && exec sleep 20 3>&- 4>&-
+exit 0
+MOCK
+	chmod +x "${TEST_DIR}/ipsec"
+	add_mock_to_path
+	# shellcheck disable=SC2317 # called by execute_ipsec_reload
+	verify_ipsec_connections_active() { return 0; }
+
+	local start=$SECONDS
+	run execute_ipsec_reload "${TEST_PEER_IP}" "TEST_LOCATION"
+	assert_success
+	assert [ $((SECONDS - start)) -lt 12 ]
+	assert_file_contains "$LOG_FILE" "Successfully restarted IPsec service"
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "execute_ipsec_restart: does not wait for a daemon that keeps its output open" {
+	# Purpose: Test verifies that the function returns when ipsec does, not when the daemon ends
+	# Expected: Function returns long before the daemon's 20 seconds are over
+	# Importance: With a pipe to tee, the time limit on ipsec would have no effect
+	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
+	source_recovery_module
+	export LOG_FILE="${TEST_DIR}/logs/vpn-monitor.log"
+	mkdir -p "${TEST_DIR}/logs"
+	mock_ipsec_leaving_daemon
+	add_mock_to_path
+	# shellcheck disable=SC2317 # called by execute_ipsec_restart
+	verify_ipsec_connections_active() { return 0; }
+
+	# No "run" here: it would itself wait for the daemon to close the output
+	local start=$SECONDS
+	execute_ipsec_restart "${TEST_PEER_IP}" "TEST_LOCATION" >/dev/null 2>&1 || true
+	local duration=$((SECONDS - start))
+	kill "$(cat "${TEST_DIR}/daemon.pid")" 2>/dev/null || true
+	assert [ "$duration" -lt 12 ]
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "ipsec reload and restart: the IPsec daemon does not inherit the lock" {
+	# Purpose: Test verifies that the monitor's lock (fd 9) is closed for the ipsec commands
+	# Expected: The lock is free once the monitor closes it, while the daemon still runs
+	# Importance: Otherwise later runs report "already running" for as long as the daemon lives
+	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
+	source_recovery_module
+	export LOG_FILE="${TEST_DIR}/logs/vpn-monitor.log"
+	mkdir -p "${TEST_DIR}/logs"
+	mock_ipsec_leaving_daemon ">/dev/null 2>&1"
+	add_mock_to_path
+	# shellcheck disable=SC2317 # called by the functions under test
+	verify_ipsec_connections_active() { return 0; }
+
+	local command daemon_pid lock_free
+	for command in execute_ipsec_restart execute_ipsec_reload; do
+		exec 9<>"${TEST_DIR}/test.lock"
+		flock -n 9
+		"$command" "${TEST_PEER_IP}" "TEST_LOCATION" >/dev/null 2>&1 || true
+		exec 9>&-
+
+		daemon_pid=$(cat "${TEST_DIR}/daemon.pid")
+		kill -0 "$daemon_pid" || fail "$command: mock daemon is not running"
+		lock_free=0
+		flock -n "${TEST_DIR}/test.lock" true && lock_free=1
+		kill "$daemon_pid" 2>/dev/null || true
+		assert_equal "$command lock free: $lock_free" "$command lock free: 1"
+	done
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "tier 3: observe-only run does not use up the restart limit" {
+	# Purpose: Test verifies that a suppressed restart is not recorded for rate limiting
+	# Expected: No timestamp after --fake; the next real run restarts IPsec with a limit of 1
+	# Importance: Otherwise recovery stays blocked for an hour after switching to running mode
+	setup_vpn_at_tier_fixture 3 "${TEST_PEER_IP}" 'MAX_RESTARTS_PER_WINDOW=1' 'RATE_LIMIT_WINDOW_MINUTES=60' 'ENABLE_XFRM_RECOVERY=0' || fail "Fixture setup failed"
+
+	cat >"${TEST_DIR}/ipsec" <<MOCK
+#!/bin/bash
+[[ "\$1" == "restart" ]] && echo restart >>"${TEST_DIR}/ipsec_calls"
+exit 0
+MOCK
+	chmod +x "${TEST_DIR}/ipsec"
+	add_mock_to_path
+
+	run bash "$TEST_SCRIPT" --fake
+	assert_file_contains "$LOG_FILE" "Tier 3: Would attempt full IPsec restart"
+	assert_file_not_exist "${TEST_DIR}/ipsec_calls"
+	assert [ ! -s "${STATE_DIR}/restart_count" ]
+
+	run bash "$TEST_SCRIPT"
+	assert_file_exist "${TEST_DIR}/ipsec_calls"
 
 	remove_mock_from_path
 }

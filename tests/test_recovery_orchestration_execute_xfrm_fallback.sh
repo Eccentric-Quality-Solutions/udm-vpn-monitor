@@ -65,8 +65,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # bats test_tags=category:high-risk,priority:high
 @test "_execute_xfrm_recovery_with_fallback: returns 0 when xfrm recovery succeeds (Tier 3)" {
 	# Purpose: Test verifies that function returns 0 when xfrm recovery succeeds for Tier 3
-	# Expected: Function returns 0, logs success messages, records restart for rate limiting
-	# Importance: Ensures Tier 3 specific behavior (record_restart) works correctly
+	# Expected: Function returns 0, logs success messages, records a selective recovery and not a restart
+	# Importance: A selective reset affects one tunnel, so it must not use up the restart limit
 	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
 
 	# Source required functions
@@ -93,8 +93,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	assert_success
 
 	assert_equal "$(get_recovery_method "TEST" "$external_peer_ip")" "xfrm"
-	# Tier 3 appends a restart timestamp for global rate limiting
-	[[ -s "$RESTART_COUNT_FILE" ]]
+	assert [ ! -s "$RESTART_COUNT_FILE" ]
+	assert [ -s "$TIER2_RECOVERY_COUNT_FILE" ]
 
 	assert_log_contains "$LOG_FILE" "Tier 3: Attempting xfrm-based per-connection recovery for ($external_peer_ip)"
 	assert_log_contains "$LOG_FILE" "Tier 3: xfrm-based per-connection recovery successful for ($external_peer_ip)"
@@ -130,7 +130,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	assert_success
 
 	assert_equal "$(get_recovery_method "TEST" "")" ""
-	[[ -s "$RESTART_COUNT_FILE" ]]
+	assert [ -s "$TIER2_RECOVERY_COUNT_FILE" ]
 	assert_log_contains "$LOG_FILE" "Tier 3: xfrm-based per-connection recovery successful"
 }
 

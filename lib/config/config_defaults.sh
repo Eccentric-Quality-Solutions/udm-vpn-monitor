@@ -3,7 +3,7 @@
 # Configuration default value application for UDM VPN Monitor
 # Handles applying default values from schema to configuration variables
 #
-# Version: 0.8.3
+# Version: 0.9.0
 
 # Apply default values from schema
 #

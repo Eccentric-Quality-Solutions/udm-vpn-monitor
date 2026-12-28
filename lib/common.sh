@@ -3,7 +3,7 @@
 # Common functions for UDM VPN Monitor
 # Shared logging and utility functions for installation/uninstallation scripts and main monitor
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 # This module provides shared utility functions used throughout the codebase to reduce duplication:
 # - File operations: file_exists_and_readable(), ensure_file_exists(), atomic_write_file(), read_counter_file(), read_unix_timestamp_from_file(), atomic_write_state_file_or_warn(), increment_counter_file()
@@ -1029,6 +1029,24 @@ escape_sed_replacement() {
 escape_sed_regex() {
 	local value="$1"
 	echo "$value" | sed 's/[[\.*^$()+?{|]/\\&/g'
+}
+
+# Remove IPsec session keys from "ip xfrm state" output
+#
+# Replaces the key value after auth, auth-trunc, enc, aead and comp with "<key removed>".
+# The algorithm stays, for diagnostics. Works on whole SA blocks and on blocks joined into
+# one line with spaces or semicolons.
+#
+# Input:
+#   Text on stdin
+#
+# Output:
+#   Prints the text without key values
+#
+# Returns:
+#   Exit code of sed. When it is not 0, do not use the unfiltered text instead.
+redact_xfrm_keys() {
+	sed -E 's/(^|[[:space:];])((auth-trunc|auth|enc|aead|comp)[[:space:]]+[^[:space:]]+[[:space:]]+)0x[^[:space:];]+/\1\2<key removed>/g'
 }
 
 # Sanitize location name for filename safety

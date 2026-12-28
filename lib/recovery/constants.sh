@@ -12,7 +12,7 @@
 #   This file is safe to source multiple times (idempotent).
 #   Constants are only defined if not already set.
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # shellcheck disable=SC2034
@@ -36,6 +36,11 @@
 # Used to cap the exponential backoff interval growth
 # Used by xfrm_recovery.sh
 [[ -z "${XFRM_RECOVERY_MAX_INTERVAL:-}" ]] && readonly XFRM_RECOVERY_MAX_INTERVAL=16
+
+# Time limit (in seconds) for ipsec reload and ipsec restart
+# A hanging command would hold the monitor's lock and stop all monitoring
+# Used by ipsec_recovery.sh
+[[ -z "${IPSEC_COMMAND_TIMEOUT:-}" ]] && readonly IPSEC_COMMAND_TIMEOUT=60
 
 # Ensure sourcing returns 0; the [[ -z ]] && readonly idiom exits 1 when
 # the variable is already set, which is fatal under set -e / errexit.

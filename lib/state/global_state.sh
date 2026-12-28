@@ -3,7 +3,7 @@
 # Global state operations
 # Handles rate limiting, restart tracking, and state validation
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # Get file modification time as timestamp
@@ -140,6 +140,36 @@ _format_rate_limit_error() {
 	echo "$error_msg"
 }
 
+# Find a location other than the given one whose tunnel works
+#
+# A location counts as healthy while its failure count is below TIER2_THRESHOLD, because
+# a single failed check can be the effect of our own ipsec restart. A location whose DNS
+# name cannot be resolved is unknown and does not count.
+#
+# Arguments:
+#   $1: Location name to leave out
+#
+# Returns:
+#   0: Found
+#   1: No other location is healthy, or there is no other location
+#
+# Output:
+#   Name of the first healthy location found
+find_other_healthy_location() {
+	local own_location="$1"
+	local other external_ip failures
+	for other in "${!LOCATIONS[@]}"; do
+		[[ "$other" == "$own_location" ]] && continue
+		external_ip=$(get_location_external_ip_resolved "$other" 2>/dev/null) || continue
+		failures=$(get_failure_count "$other" "$external_ip")
+		if [[ "$failures" -lt "${TIER2_THRESHOLD:-2}" ]]; then
+			echo "$other"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # Check rate limiting
 #
 # Verifies if the maximum number of Tier 3 restarts within the configured window has been exceeded,
@@ -147,11 +177,18 @@ _format_rate_limit_error() {
 # Prevents restart loops by limiting how frequently Tier 3 recovery actions (full IPsec restarts)
 # can occur. Uses a sliding window to count restart timestamps in RESTART_COUNT_FILE.
 #
+# The maximum is MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS while another location is healthy,
+# and MAX_RESTARTS_PER_WINDOW otherwise. Once the lower maximum is reached, "all locations
+# are down" is believed only FULL_RESTART_SETTLE_SECONDS after the last restart. Selective resets of one tunnel are not counted here;
+# see check_tier2_rate_limit().
+#
 # During system-wide failures, the coordinator location bypasses the window limit (but still
-# enforces minimum interval) to allow necessary recovery attempts during infrastructure outages.
+# enforces minimum interval) to allow necessary recovery attempts during infrastructure outages,
+# unless another location is healthy or may still be reconnecting.
 #
 # Arguments:
-#   $1: Optional location name (used to check if this location is the coordinator during system-wide failures)
+#   $1: Optional location name (used to look for other healthy locations, and to check if this
+#       location is the coordinator during system-wide failures)
 #
 # Returns:
 #   0: Within rate limit (restart allowed)
@@ -226,10 +263,42 @@ check_rate_limit() {
 		return 0 # Allow restart (file unreadable, treat as no previous restarts)
 	fi
 
+	# Get all restart timestamps within the configured window (sorted)
+	# awk filters timestamps > window_start, sort -n sorts numerically
+	local recent_timestamps
+	recent_timestamps=$(awk -v cutoff="$window_start" '$1 > cutoff' "$RESTART_COUNT_FILE" 2>/dev/null | sort -n)
+
+	# Count recent restarts. The `|| true` is load-bearing under set -o pipefail:
+	# grep -c on empty input prints 0 but exits 1, which would otherwise propagate and
+	# (if a future caller invokes us outside a conditional context) terminate the script.
+	local recent_restarts
+	recent_restarts=$(echo "$recent_timestamps" | grep -c . 2>/dev/null || true)
+
+	local max_restarts="${MAX_RESTARTS_PER_WINDOW:-3}"
+
+	# A restart cuts all tunnels, so fewer are allowed while another location still works.
+	# This also holds for the coordinator: a restart makes healthy locations fail for a
+	# while, which can look like a system-wide failure.
+	local max_with_healthy="${MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS:-3}"
+	local healthy_location=""
+	if [[ -n "$location_name" ]] && [[ "$max_with_healthy" -lt "$max_restarts" ]] &&
+		[[ "$recent_restarts" -ge "$max_with_healthy" ]] &&
+		declare -p LOCATIONS >/dev/null 2>&1 && [[ ${#LOCATIONS[@]} -gt 1 ]]; then
+		local seconds_since_restart
+		seconds_since_restart=$(calculate_duration "$(tail -n 1 <<<"$recent_timestamps")" "$now" 2>/dev/null || echo "0")
+		if healthy_location=$(find_other_healthy_location "$location_name"); then
+			max_restarts="$max_with_healthy"
+			log_message "WARNING" "$location_name" "Not restarting all tunnels again: $healthy_location is healthy and would be cut too, and there were already $recent_restarts complete restarts in the last ${window_minutes} minutes. Check $location_name itself"
+		elif [[ "$seconds_since_restart" -lt "$FULL_RESTART_SETTLE_SECONDS" ]]; then
+			log_message "WARNING" "$location_name" "Not restarting all tunnels yet: other locations may still be reconnecting after the restart ${seconds_since_restart}s ago (waiting ${FULL_RESTART_SETTLE_SECONDS}s after $recent_restarts complete restarts)"
+			return 1
+		fi
+	fi
+
 	# Check if coordinator should bypass window limit during system-wide failure
 	# Coordinator bypasses window limit but still enforces minimum interval to protect system stability
 	local bypass_window_limit=0
-	if [[ -n "$location_name" ]]; then
+	if [[ -n "$location_name" ]] && [[ -z "$healthy_location" ]]; then
 		# Check if system-wide failure is detected and this location is the coordinator
 		if command -v get_system_wide_failure_state >/dev/null 2>&1 &&
 			command -v should_location_attempt_recovery >/dev/null 2>&1; then
@@ -252,18 +321,6 @@ check_rate_limit() {
 		return 0 # Allow restart (window limit bypassed, minimum interval already checked)
 	fi
 
-	# Get all restart timestamps within the configured window (sorted)
-	# awk filters timestamps > window_start, sort -n sorts numerically
-	local recent_timestamps
-	recent_timestamps=$(awk -v cutoff="$window_start" '$1 > cutoff' "$RESTART_COUNT_FILE" 2>/dev/null | sort -n)
-
-	# Count recent restarts. The `|| echo "0"` is load-bearing under set -o pipefail:
-	# grep -c on empty input prints 0 but exits 1, which would otherwise propagate and
-	# (if a future caller invokes us outside a conditional context) terminate the script.
-	local recent_restarts
-	recent_restarts=$(echo "$recent_timestamps" | grep -c . 2>/dev/null || echo "0")
-
-	local max_restarts="${MAX_RESTARTS_PER_WINDOW:-3}"
 	if [[ "$recent_restarts" -ge "$max_restarts" ]]; then
 		# Find oldest restart timestamp (first in sorted list)
 		local oldest_restart

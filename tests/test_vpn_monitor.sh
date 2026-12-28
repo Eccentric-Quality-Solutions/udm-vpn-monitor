@@ -329,17 +329,19 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Importance: Prevents race conditions and state file corruption from multiple script instances.
 	setup_test_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}"
 
-	# Create lockfile with current PID
+	# Hold the lock from this process (simulating another instance)
+	command -v flock >/dev/null 2>&1 || skip "flock command not available"
 	echo "$(date +%s):$$" >"$LOCKFILE"
+	exec 8<>"$LOCKFILE"
+	flock -n 8
 
 	# Try to run script (should detect lockfile)
-	run timeout 2 bash "$TEST_SCRIPT" --fake 2>&1
+	run timeout 10 bash "$TEST_SCRIPT" --fake 2>&1
+	exec 8>&-
 
 	# Script should handle lockfile detection gracefully
 	assert_success
-	# Should detect existing lockfile (may exit or wait)
-	# The exact behavior depends on whether flock is available
-	assert_file_exist "$LOG_FILE"
+	assert_file_contains "$LOG_FILE" "already running"
 }
 
 # bats test_tags=category:unit

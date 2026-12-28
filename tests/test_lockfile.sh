@@ -178,11 +178,11 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	remove_mock_from_path
 }
 
-# Intentional split: deterministic "live PID in lockfile" conflict; parallel acquisition is covered below (flock and fallback paths).
+# Intentional split: deterministic "lock held by another process" conflict; parallel acquisition is covered below (flock and fallback paths).
 # bats test_tags=category:high-risk,priority:high
 @test "lockfile acquisition prevents concurrent execution" {
 	# Purpose: Test verifies that lockfile acquisition prevents multiple script instances from running simultaneously
-	# Expected: Script detects existing lockfile with running PID and exits gracefully without executing
+	# Expected: Script finds the lock held and exits gracefully without executing
 	# Importance: Concurrent execution prevention ensures only one instance monitors VPN at a time
 	local config_file="${TEST_DIR}/vpn-monitor.conf"
 	setup_test_location_config "$config_file" \
@@ -200,9 +200,10 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	setup_mock_vpn_environment "${TEST_PEER_IP}" 1000
 	add_mock_to_path
 
-	# Create a lockfile with current PID (simulating another instance)
+	# Hold the lock from this process (simulating another instance)
 	echo "$(date +%s):$$" >"$lockfile"
-	touch "$lockfile"
+	exec 8<>"$lockfile"
+	flock -n 8
 
 	# Try to run script - should detect lockfile and exit
 	PATH="${TEST_DIR}:${PATH}" run bash "$test_script" --fake
@@ -213,6 +214,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	assert_output --partial "already running" || assert_output --partial "Another instance" || assert_log_contains_any "$LOG_FILE" "already running" "Another instance"
 
 	# Clean up
+	exec 8>&-
 	rm -f "$lockfile"
 
 	remove_mock_from_path
@@ -316,21 +318,19 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	local path_without_flock
 	path_without_flock=$(create_path_without_flock)
 
-	# Test 1: Verify concurrent execution prevention works when switching modes
-	# Create a lockfile with a running PID (current process) - format is same for both modes
-	# This simulates a lockfile created by one mode being detected by the other mode
+	# Test 1: Verify flock mode detects a held lock
+	# Flock mode goes by the lock, not by the PID in the file, so hold the lock from this process
 	local current_pid=$$
-	echo "$(date +%s):${current_pid}" >"$lockfile"
-	touch "$lockfile"
-
-	# Verify flock mode can detect lockfile created by fallback mode (or vice versa)
-	# Since PID is running, both modes should detect conflict and exit gracefully
 	if command -v flock >/dev/null 2>&1; then
+		echo "$(date +%s):${current_pid}" >"$lockfile"
+		exec 8<>"$lockfile"
+		flock -n 8
 		PATH="${TEST_DIR}:${PATH}" run bash "$test_script" --fake
 		# Should detect running process and exit gracefully (code 0)
 		assert_success
 		# Message is written to LOG_FILE by log_message, not stdout/stderr
 		assert_output --partial "already running" || assert_output --partial "Another instance" || assert_log_contains_any "$LOG_FILE" "already running" "Another instance"
+		exec 8>&-
 	fi
 
 	# Clean up
@@ -702,6 +702,28 @@ EOF
 	rm -f "$lockfile"
 
 	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:critical
+@test "acquire_lockfile_flock: a leftover lockfile whose PID was reused does not block the run" {
+	# Purpose: After a power cut the lockfile stays, and its PID may belong to another process
+	# Expected: Nobody holds the flock, so the run takes the lock and executes
+	# Importance: Trusting the PID stops all monitoring, with exit code 0
+	command -v flock >/dev/null 2>&1 || skip "flock command not available"
+	setup_test_environment "${TEST_DIR}" "${TEST_DIR}/logs"
+
+	# $$ is alive but does not hold the lock
+	echo "$(date +%s):$$" >"$LOCKFILE"
+
+	run bash -c "
+		export LOCKFILE='${LOCKFILE}' LOG_FILE='${LOG_FILE}' STATE_DIR='${STATE_DIR}'
+		source '${BATS_TEST_DIRNAME}/../lib/logging.sh'
+		source '${BATS_TEST_DIRNAME}/../lib/lockfile.sh'
+		main_probe() { echo 'main ran'; }
+		acquire_lockfile_flock main_probe"
+	assert_success
+	assert_output --partial "main ran"
+	assert_file_not_exist "$LOCKFILE"
 }
 
 # bats test_tags=category:high-risk,priority:high

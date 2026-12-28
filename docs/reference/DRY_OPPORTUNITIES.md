@@ -1,6 +1,6 @@
 # DRY Opportunities Review
 
-**Date:** 2026-06-28  
+**Date:** 2026-06-28, updated 2026-12-27  
 **Scope:** `lib/`, root scripts, `manage/`, install/uninstall, and related tests
 
 This document catalogs significant **Don't Repeat Yourself (DRY)** opportunities still open in the UDM VPN Monitor codebase. Trivial one-liner duplication is omitted. Items are ranked by impact and drift risk.
@@ -14,7 +14,12 @@ The core monitor path is already well-factored — `lib/common.sh`, config loadi
 | Priority | Opportunity | Action | Est. savings | Drift risk if ignored |
 |----------|-------------|--------|--------------|------------------------|
 | **Medium** | Hourly summary modules | Shared summary skeleton; merge partition + resource modules | ~80–100 lines | Medium |
-| **Medium** | Install file manifest | Shared manifest for package prep + install | — | Medium |
+| **Medium** | Install file manifest | Shared manifest for package prep + install | — | Drifted |
+| **Medium** | Fallback defaults that repeat the schema | Use the schema values or drop the fallbacks | — | Drifted |
+| **Medium** | Ping time limit | One shared function | ~10 lines | Medium (both copies have the same bug) |
+| **Medium** | Stopping a process by PID file | One shared function that checks the process | ~20 lines | Medium (same bug in both) |
+| **Low** | Two fleet configuration helpers | Move to `manage/lib/` | ~40 lines | Low |
+| **Low** | Applying `sed` scripts in the anonymizers | One shared function | — | Drifted |
 | **Low** | CLI colors, peer formatters, tier rate limits | Leave as-is | — | Low |
 | **Low** | Cron test assertion helper | `assert_exact_cron_entry EXPECTED_LINE` | — | Low (maintenance) |
 
@@ -50,6 +55,22 @@ Shared pieces already used: `summary_interval_is_due`, `read_counter_file`, `ato
 Adding a new script (e.g. `vpn-monitor-control.sh`) requires updating both plus test fixtures.
 
 **Recommendation:** Single manifest array (e.g. in `scripts/install_manifest.sh`) consumed by package prep and install.
+
+**Drift found 2026-12-27:** the package list lacks `lib/anonymize.sh`.
+
+---
+
+### 3. Found in the 2026-12-27 review
+
+| Copies | State | Recommendation |
+|--------|-------|----------------|
+| `${VAR:-default}` fallbacks and `lib/config_schema.sh` | Drifted: 3 and 20 restarts, 30 and 40 seconds, ping and keepalive off and on | Use the schema values, or drop fallbacks where the configuration is always loaded |
+| Ping time limit in `lib/detection/ping_detection.sh` and `vpn-keepalive.sh` | Same bug in both | One shared function, together with the fix |
+| Stop by PID file in `vpn-keepalive.sh` and `lib/control/wrapper_control.sh` | Same bug in both | One shared function, together with the fix |
+| Applying `sed` scripts in `scripts/anonymize/*.sh` | Drifted: one script stops on an error, the others go on | One shared function in `lib/anonymize.sh` |
+| `resolve_fleet_config` in `manage/lib/config_fleet_common.sh` and `manage/status-udms.sh`; `resolve_bind_ip_from_config` in `manage/deploy-to-udm.sh` and `manage/deploy-to-udms.sh` | The same code, not drifted | Keep one copy of each in `manage/lib/` when next changed |
+| `process_host`, `print_summary`, `update_summary_counts` in three fleet scripts | Same names, different tasks and statuses | Leave as is |
+| `escape_sed_regex` in `lib/common.sh` and `scripts/update-version.sh` | Same rule | Leave as is; the version script is meant to run alone |
 
 ---
 

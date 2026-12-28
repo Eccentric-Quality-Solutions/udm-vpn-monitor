@@ -216,6 +216,7 @@ Edit `/data/vpn-monitor/vpn-monitor.conf` to customize behavior:
 | `TIER2_THRESHOLD` | Failures before surgical cleanup | 2 |
 | `TIER3_THRESHOLD` | Failures before full restart | 3 |
 | `MAX_RESTARTS_PER_WINDOW` | Maximum Tier 3 restarts per window (rate limiting) | 20 |
+| `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS` | Lower maximum for complete restarts while another location is healthy | 3 |
 | `RATE_LIMIT_WINDOW_MINUTES` | Time window for rate limit (sliding window) | 60 |
 | `MIN_RESTART_INTERVAL_SECONDS` | Minimum time between Tier 3 restarts | 40 |
 | `MAX_TIER2_RECOVERIES_PER_WINDOW` | Maximum Tier 2 recoveries per window (surgical cleanup rate limiting) | 30 |

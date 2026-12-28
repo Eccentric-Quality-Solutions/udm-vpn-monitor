@@ -239,10 +239,13 @@ service cron status
 - Check system logs: `dmesg | tail -50`
 
 **If rate limited**:
-- Too many Tier 3 restarts in configured window (default: max 20 per 60 minutes)
+- Too many Tier 3 restarts in configured window (default: max 20 per 60 minutes, or 3 while another location is healthy)
+- "Not restarting all tunnels yet" means that the last restart is less than 5 minutes old and the tunnels may still be reconnecting
+- "Not restarting all tunnels again" means that other locations work, so the cause is probably at the failing location: check its power, internet connection and VPN settings
 - Wait for rate limit to expire (window duration from oldest restart)
 - Or adjust rate limiting configuration:
   - `MAX_RESTARTS_PER_WINDOW` (default: 20, range: 1-20)
+  - `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS` (default: 3, range: 1-20)
   - `RATE_LIMIT_WINDOW_MINUTES` (default: 60, range: 5-1440)
   - `MIN_RESTART_INTERVAL_SECONDS` (default: 40, range: 0-300)
 - **Note**: If you see "Tier 3: Attempting..." messages but no actual restart, rate limiting is working as designed. The log message appears before the rate limit check, but the restart only executes if allowed.

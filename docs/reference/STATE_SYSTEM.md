@@ -124,12 +124,12 @@ These files track system-wide state shared across all peers and locations.
 
 #### 1. Restart Count (`restart_count`)
 
-- **Purpose**: Tracks Tier 3 recovery action timestamps for rate limiting
+- **Purpose**: Tracks timestamps of complete restarts (`ipsec restart`) at Tier 3 for rate limiting
 - **Path**: `${STATE_DIR}/restart_count` (`RESTART_COUNT_FILE`)
 - **Format**: Empty file at initialization; one Unix timestamp per line when Tier 3 restarts are recorded (`timestamp_list`)
 - **Creation**: Created during state initialization (empty file)
-- **Usage**: Rate limiting prevents restart loops — sliding window (`RATE_LIMIT_WINDOW_MINUTES`, `MAX_RESTARTS_PER_WINDOW`) plus minimum spacing (`MIN_RESTART_INTERVAL_SECONDS`). During system-wide failures, the coordinator location may bypass the window limit (minimum interval still enforced).
-- **Update**: New timestamp appended when Tier 3 recovery is executed (`record_restart()`)
+- **Usage**: Rate limiting prevents restart loops — sliding window (`RATE_LIMIT_WINDOW_MINUTES`, `MAX_RESTARTS_PER_WINDOW`, or `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS` while another location is healthy) plus minimum spacing (`MIN_RESTART_INTERVAL_SECONDS`). During system-wide failures, the coordinator location may bypass the window limit (minimum interval still enforced).
+- **Update**: New timestamp appended before `ipsec restart` is executed at Tier 3 (`record_restart()`)
 - **Cleanup**: Entries older than 24 hours removed once per run at startup via `compact_restart_count_file()` (under main lock)
 - **Example**: Contains multiple timestamps, one per line:
   ```
@@ -145,7 +145,7 @@ These files track system-wide state shared across all peers and locations.
 - **Format**: Empty file at initialization; one Unix timestamp per line when Tier 2 recoveries are recorded (`timestamp_list`)
 - **Creation**: Created during state initialization when `TIER2_RECOVERY_COUNT_FILE` is set (empty file)
 - **Usage**: Sliding window (`RATE_LIMIT_WINDOW_MINUTES`, `MAX_TIER2_RECOVERIES_PER_WINDOW`) plus minimum spacing (`MIN_TIER2_INTERVAL_SECONDS`)
-- **Update**: New timestamp appended when Tier 2 recovery is executed (`record_tier2_recovery()`)
+- **Update**: New timestamp appended when Tier 2 recovery, or the reset of a single tunnel at Tier 3, is executed (`record_tier2_recovery()`)
 - **Cleanup**: Entries older than 24 hours removed once per run at startup via `compact_tier2_recovery_count_file()` (under main lock)
 - **Example**: Same multi-line timestamp format as `restart_count`
 
@@ -256,6 +256,7 @@ Key configuration variables include:
 - `RESTART_COUNT_FILE`: Path to restart count file
 - `TIER2_RECOVERY_COUNT_FILE`: Path to Tier 2 recovery count file
 - `MAX_RESTARTS_PER_WINDOW`: Maximum Tier 3 restarts allowed in time window
+- `MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS`: Lower maximum while another location is healthy
 - `MAX_TIER2_RECOVERIES_PER_WINDOW`: Maximum Tier 2 recoveries allowed in time window
 - `RATE_LIMIT_WINDOW_MINUTES`: Time window for rate limiting (shared by Tier 2 and Tier 3)
 - `MIN_RESTART_INTERVAL_SECONDS`: Minimum interval between Tier 3 restarts

@@ -3,7 +3,7 @@
 # Configuration schema definition for UDM VPN Monitor
 # Defines validation rules for all configuration variables
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # Location variable regex constants (lib/constants.sh); predicates live in location_parsing.sh
@@ -91,6 +91,8 @@ declare -gA CONFIG_SCHEMA=(
 	["TIER3_THRESHOLD"]="required|integer|min:TIER2_THRESHOLD|default:3"
 	# Rate limiting configuration
 	["MAX_RESTARTS_PER_WINDOW"]="required|integer|min:1|max:20|default:20"
+	# Lower limit for complete restarts (ipsec restart) while another location is healthy
+	["MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS"]="optional|integer|min:1|max:20|default:3"
 	["RATE_LIMIT_WINDOW_MINUTES"]="required|integer|min:5|max:1440|default:60"
 	["MIN_RESTART_INTERVAL_SECONDS"]="required|integer|min:0|max:300|default:40"
 	# Tier 2 rate limiting (surgical cleanup / ipsec reload)

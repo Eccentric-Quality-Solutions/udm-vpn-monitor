@@ -3,7 +3,7 @@
 # Cron job management for UDM VPN Monitor
 # Shared by install.sh and vpn-monitor-control.sh
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # Parse and validate cron schedule from config file

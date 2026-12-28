@@ -3,7 +3,7 @@
 # Logging functions for UDM VPN Monitor
 # Provides centralized logging functionality with timestamp and level support
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # Source common utility functions
@@ -85,6 +85,11 @@ log_message() {
 		# This should never happen in production code
 		prefix="SYSTEM"
 		echo "[$(get_formatted_timestamp)] [ERROR] SYSTEM: log_message called without prefix - this is a bug" >&2
+	fi
+
+	# xfrm output contains the IPsec session keys, which must never reach a log
+	if [[ "$message" == *[[:space:]]0x* ]]; then
+		message=$(redact_xfrm_keys <<<"$message") || message="(message left out: could not remove IPsec keys)"
 	fi
 
 	local timestamp

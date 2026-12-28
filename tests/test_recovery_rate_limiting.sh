@@ -223,16 +223,15 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 		fail "Script exited with unexpected status: $status"
 	fi
 
-	# After restart is recorded, old entries (>24 hours) should be cleaned up
-	# File should contain recent timestamp and new restart timestamp, but not old ones
+	# Old entries (>24 hours) should be cleaned up at the start of the run
+	# File should contain the recent timestamp, but not old ones (fake mode records no restart)
 	assert_file_exist "$LOG_FILE"
 	if [[ -f "$restart_file" ]]; then
 		# Verify old entries are gone (two_days_ago and one_day_ago should be removed)
-		# Recent entry and new restart should remain
+		# Recent entry should remain
 		local file_lines
 		file_lines=$(wc -l <"$restart_file" | tr -d ' ')
-		# Should have at least 1 line (new restart), possibly 2 (recent + new)
-		assert [ "$file_lines" -ge 1 ]
+		assert_equal "$file_lines" "1"
 		# Verify old timestamps are not present
 		if grep -q "^$two_days_ago$" "$restart_file" 2>/dev/null; then
 			fail "Old timestamp (2 days ago) should have been cleaned up"
@@ -322,8 +321,6 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 		'ENABLE_XFRM_RECOVERY=0' 'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'ENABLE_NETWORK_PARTITION_CHECK=0' || fail "Fixture setup failed"
 
-	local restart_file="${STATE_DIR}/restart_count"
-
 	# Create mock ip command that returns empty output (no SA) - VPN is definitely down
 	# This ensures VPN is detected as down, triggering Tier 3 recovery
 	mock_ip_vpn_down
@@ -343,13 +340,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Should not contain rate limit message
 	refute_file_contains "$LOG_FILE" "Rate limit exceeded"
 
-	# Verify restart was recorded (file should have 3 entries now: 2 old + 1 new)
-	if [[ -f "$restart_file" ]]; then
-		local file_lines
-		file_lines=$(wc -l <"$restart_file" | tr -d ' ')
-		# Should have at least 3 entries (2 old + 1 new restart)
-		assert [ "$file_lines" -ge 3 ]
-	fi
+	# The restart itself is suppressed (and not recorded) in fake mode, so check the decision
+	assert_file_contains "$LOG_FILE" "Tier 3: Would attempt full IPsec restart"
 
 	remove_mock_from_path
 }
@@ -556,13 +548,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Should not contain minimum interval message
 	refute_file_contains "$LOG_FILE" "Minimum restart interval not met"
 
-	# Verify restart was recorded (file should have 2 entries now: 1 old + 1 new)
-	if [[ -f "$restart_file" ]]; then
-		local file_lines
-		file_lines=$(wc -l <"$restart_file" | tr -d ' ')
-		# Should have at least 2 entries (1 old + 1 new restart)
-		assert [ "$file_lines" -ge 2 ]
-	fi
+	# The restart itself is suppressed (and not recorded) in fake mode, so check the decision
+	assert_file_contains "$LOG_FILE" "Tier 3: Would attempt full IPsec restart"
 
 	remove_mock_from_path
 }
@@ -637,13 +624,8 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Should not contain minimum interval message
 	refute_file_contains "$LOG_FILE" "Minimum restart interval not met"
 
-	# Verify restart was recorded (file should have 2 entries now: 1 old + 1 new)
-	if [[ -f "$restart_file" ]]; then
-		local file_lines
-		file_lines=$(wc -l <"$restart_file" | tr -d ' ')
-		# Should have at least 2 entries (1 old + 1 new restart)
-		assert [ "$file_lines" -ge 2 ]
-	fi
+	# The restart itself is suppressed (and not recorded) in fake mode, so check the decision
+	assert_file_contains "$LOG_FILE" "Tier 3: Would attempt full IPsec restart"
 
 	remove_mock_from_path
 }
@@ -1010,5 +992,233 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Note: "30m" will match "30m 0s" format used in the log message
 	assert_log_contains_any "$LOG_FILE" "30m" "Reset at:"
 
+	remove_mock_from_path
+}
+
+# ============================================================================
+# SEPARATE LIMITS FOR SELECTIVE AND COMPLETE RESETS
+# ============================================================================
+
+# Set up a dead location DEAD and another location OTHER for the limit tests
+#
+# Arguments:
+#   $1: Failure count of OTHER
+#   $2: Number of complete restarts recorded in the last hour, 2 minutes apart
+#   $3: Age of the latest one in seconds (default: 300)
+#
+# Side effects:
+#   - Sources the recovery modules; creates state files, LOG_FILE and a mock ipsec
+#     that writes its subcommands, except status, to ${TEST_DIR}/ipsec_calls
+setup_two_locations() {
+	setup_test_environment "${TEST_DIR}/state" "${TEST_DIR}/logs"
+	export STATE_DIR="${TEST_DIR}/state" LOG_FILE="${TEST_DIR}/logs/vpn-monitor.log"
+	export RESTART_COUNT_FILE="${STATE_DIR}/restart_count"
+	export TIER2_RECOVERY_COUNT_FILE="${STATE_DIR}/tier2_recovery_count"
+	source_recovery_module
+	# shellcheck source=../lib/config/location_parsing.sh
+	source "${BATS_TEST_DIRNAME}/../lib/config/location_parsing.sh"
+	export TIER1_THRESHOLD=1 TIER2_THRESHOLD=2 TIER3_THRESHOLD=3
+	export MAX_RESTARTS_PER_WINDOW=20 RATE_LIMIT_WINDOW_MINUTES=60 MIN_RESTART_INTERVAL_SECONDS=40
+	export MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS=3
+	export MAX_TIER2_RECOVERIES_PER_WINDOW=30 MIN_TIER2_INTERVAL_SECONDS=20
+	export ENABLE_XFRM_RECOVERY=1
+	declare -gA LOCATIONS=(["DEAD"]="external:${TEST_PEER_IP}|internal:" ["OTHER"]="external:203.0.113.9|internal:")
+	set_peer_state "DEAD" "${TEST_PEER_IP}" "failure_count" 5
+	set_peer_state "OTHER" "203.0.113.9" "failure_count" "$1"
+
+	local now i
+	now=$(date +%s)
+	: >"$RESTART_COUNT_FILE"
+	for ((i = $2; i > 0; i--)); do
+		echo $((now - ${3:-300} - (i - 1) * 120)) >>"$RESTART_COUNT_FILE"
+	done
+
+	cat >"${TEST_DIR}/ipsec" <<MOCK
+#!/bin/bash
+[[ "\$1" == status* ]] || echo "\$1" >>"${TEST_DIR}/ipsec_calls"
+MOCK
+	chmod +x "${TEST_DIR}/ipsec"
+	add_mock_to_path
+	# shellcheck disable=SC2317 # called by execute_ipsec_restart
+	verify_ipsec_connections_active() { return 0; }
+	# shellcheck disable=SC2317 # called by execute_ipsec_restart
+	verify_byte_counters_resume() { return 0; }
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "complete restart limit: at most 3 per window while another location is healthy" {
+	# Purpose: Test verifies the lower limit for ipsec restart when there are working tunnels to cut
+	# Expected: Allowed after 2 restarts, blocked after 3, with the healthy location in the log
+	# Importance: One dead site must not cut all other sites again and again
+	setup_two_locations 0 2
+	run check_rate_limit "DEAD"
+	assert_success
+
+	setup_two_locations 0 3
+	run check_rate_limit "DEAD"
+	assert_failure
+	assert_file_contains "$LOG_FILE" "(max: 3)"
+	assert_file_contains "$LOG_FILE" "OTHER is healthy"
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "complete restart limit: a location that just lost its tunnel to a restart still counts as healthy" {
+	# Purpose: Test verifies that failures below TIER2_THRESHOLD do not lift the lower limit
+	# Expected: Blocked, also for the coordinator of a system-wide failure
+	# Importance: ipsec restart cuts healthy tunnels, so the monitor would lift its own limit
+	setup_two_locations 1 3
+	run check_rate_limit "DEAD"
+	assert_failure
+
+	set_system_wide_failure_state 1
+	should_location_attempt_recovery "DEAD"
+	run check_rate_limit "DEAD"
+	assert_failure
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "complete restart limit: locations that reconnect slowly after a restart do not lift the limit" {
+	# Purpose: Test verifies that failures of all locations shortly after a restart are not trusted
+	# Expected: Blocked 90 seconds after the third restart, also for the coordinator; allowed after 2
+	#   restarts, and for a single location, which has no others to protect
+	# Importance: Otherwise each restart makes all locations fail and so allows the next one
+	setup_two_locations 5 3 90
+	run check_rate_limit "DEAD"
+	assert_failure
+	assert_file_contains "$LOG_FILE" "may still be reconnecting"
+
+	set_system_wide_failure_state 1
+	should_location_attempt_recovery "DEAD"
+	run check_rate_limit "DEAD"
+	assert_failure
+	set_system_wide_failure_state 0
+
+	unset 'LOCATIONS[OTHER]'
+	run check_rate_limit "DEAD"
+	assert_success
+
+	setup_two_locations 5 2 90
+	run check_rate_limit "DEAD"
+	assert_success
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "complete restart limit: MAX_RESTARTS_PER_WINDOW applies when no other location is healthy" {
+	# Purpose: Test verifies that the lower limit does not slow down recovery when everything is down
+	# Expected: Allowed after 3 and 19 restarts, blocked after 20
+	# Importance: Without a working tunnel to cut, a restart costs nothing
+	setup_two_locations 2 3
+	run check_rate_limit "DEAD"
+	assert_success
+	setup_two_locations 2 19
+	run check_rate_limit "DEAD"
+	assert_success
+	setup_two_locations 2 20
+	run check_rate_limit "DEAD"
+	assert_failure
+	assert_file_contains "$LOG_FILE" "(max: 20)"
+
+	# With a single location there is no other location to protect either
+	setup_two_locations 0 3
+	unset 'LOCATIONS[OTHER]'
+	run check_rate_limit "DEAD"
+	assert_success
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "tier 3: selective reset works and is counted separately when complete restarts are used up" {
+	# Purpose: Test verifies that a single-tunnel reset does not depend on the restart limit
+	# Expected: Reset succeeds, is recorded as a Tier 2 recovery, and restart_count stays the same
+	# Importance: A reset that affects one tunnel must be able to continue
+	setup_two_locations 0 20
+	# shellcheck disable=SC2317 # called by full_restart
+	attempt_xfrm_recovery() { return 0; }
+
+	run full_restart "${TEST_PEER_IP}" "DEAD"
+	assert_success
+	assert_equal "$(wc -l <"$RESTART_COUNT_FILE" | tr -d ' ')" 20
+	assert_equal "$(wc -l <"$TIER2_RECOVERY_COUNT_FILE" | tr -d ' ')" 1
+	assert_file_not_exist "${TEST_DIR}/ipsec_calls"
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "tier 3: failed selective reset does not restart everything when complete restarts are used up" {
+	# Purpose: Test verifies that the restart limit is checked before the ipsec restart fallback
+	# Expected: Function fails, ipsec restart is not called and nothing is recorded
+	# Importance: The fallback is what cuts the healthy tunnels
+	setup_two_locations 0 3
+	# shellcheck disable=SC2317 # called by full_restart
+	attempt_xfrm_recovery() { return 1; }
+
+	run full_restart "${TEST_PEER_IP}" "DEAD"
+	assert_failure
+	assert_file_not_exist "${TEST_DIR}/ipsec_calls"
+	assert_equal "$(wc -l <"$RESTART_COUNT_FILE" | tr -d ' ')" 3
+	assert_file_contains "$LOG_FILE" "Rate limit exceeded, skipping Tier 3 recovery"
+	assert_equal "$(get_recovery_method "DEAD" "${TEST_PEER_IP}")" ""
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:high
+@test "tier 3: used-up selective limit holds back only tunnels that can be reset selectively" {
+	# Purpose: Test verifies that the two limits do not block each other
+	# Expected: With an SA nothing happens; without an SA ipsec restart runs
+	# Importance: Resets of one flapping site must not keep a dead site from its restart
+	setup_two_locations 0 0
+	date +%s >"$TIER2_RECOVERY_COUNT_FILE"
+	export MAX_TIER2_RECOVERIES_PER_WINDOW=1 MIN_TIER2_INTERVAL_SECONDS=0
+	# shellcheck disable=SC2317 # called by full_restart
+	attempt_xfrm_recovery() {
+		echo called >>"${TEST_DIR}/xfrm_calls"
+		return 1
+	}
+
+	# shellcheck disable=SC2317 # called by full_restart
+	check_ipsec_phase2() { return 0; }
+	run full_restart "${TEST_PEER_IP}" "DEAD"
+	assert_failure
+	assert_file_not_exist "${TEST_DIR}/xfrm_calls"
+	assert_file_not_exist "${TEST_DIR}/ipsec_calls"
+
+	# shellcheck disable=SC2317 # called by full_restart
+	check_ipsec_phase2() { return 1; }
+	run full_restart "${TEST_PEER_IP}" "DEAD"
+	assert_success
+	assert_file_contains "${TEST_DIR}/ipsec_calls" "restart"
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:medium
+@test "tier 3: observe-only names the reset that a real run would do" {
+	# Purpose: Test verifies that the preview distinguishes selective and complete resets
+	# Expected: With an SA the xfrm reset is named, without one the full restart
+	# Importance: Operators decide on enabling recovery from these messages
+	setup_two_locations 0 0
+	export NO_ESCALATE=1
+
+	# shellcheck disable=SC2317 # called by determine_recovery_action
+	check_ipsec_phase2() { return 0; }
+	run determine_recovery_action "DEAD" "${TEST_PEER_IP}" 5 ""
+	assert_file_contains "$LOG_FILE" "Tier 3: Would attempt xfrm-based per-connection recovery"
+	refute_file_contains "$LOG_FILE" "Would attempt full IPsec restart"
+
+	# shellcheck disable=SC2317 # called by determine_recovery_action
+	check_ipsec_phase2() { return 1; }
+	run determine_recovery_action "DEAD" "${TEST_PEER_IP}" 5 ""
+	assert_file_contains "$LOG_FILE" "Tier 3: Would attempt full IPsec restart"
+
+	unset NO_ESCALATE
 	remove_mock_from_path
 }

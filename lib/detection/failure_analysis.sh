@@ -3,7 +3,7 @@
 # Failure analysis functions for UDM VPN Monitor
 # Handles failure type classification and VPN status determination
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # shellcheck source=lib/constants.sh
@@ -707,7 +707,7 @@ check_vpn_status() {
 	peer_sanitized="${location_sanitized}_${ip_sanitized}"
 
 	# Try detection methods in order of reliability
-	# For xfrm check, use first internal IP if multiple provided (or empty if single/external)
+	# First internal IP, for failure type detection only (it does not decide whether the VPN is healthy)
 	local first_internal_ip=""
 	if [[ -n "$internal_peer_ips" ]]; then
 		local IFS=' '
@@ -727,7 +727,7 @@ check_vpn_status() {
 	local sa_exists_var=""
 
 	local xfrm_primary_passed=0
-	if check_xfrm_primary "$external_peer_ip" "$first_internal_ip" "$location_name" "xfrm_diagnostic" "sa_exists_var" "xfrm_output"; then
+	if check_xfrm_primary "$external_peer_ip" "$internal_peer_ips" "$location_name" "xfrm_diagnostic" "sa_exists_var" "xfrm_output"; then
 		primary_check_passed=1
 		xfrm_primary_passed=1
 	else

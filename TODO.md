@@ -3,7 +3,7 @@
 This file tracks planned improvements and tasks for the UDM VPN Monitor project.
 
 **Last Reviewed:** 2026-08-02  
-**Last Updated:** 2026-08-02
+**Last Updated:** 2026-12-27
 
 ## Human
 
@@ -19,6 +19,12 @@ Moved from OpenSpec change `prove-control-plane` (tasks 5.1–5.3) before archiv
 - [ ] Fill `deploy-udms.conf` / `control-udms.conf` for target hosts
 - [ ] Execute `CONTROL_PLANE_ACCEPTANCE.md` end-to-end; file gaps as follow-ups (do not expand into management server)
 - [ ] Only after checklist passes: canary `start` when ready for recovery testing
+
+### Check the complete restart limit on a real UDM
+Both values are estimates (ADR-0008). Needs one UDM on which a short VPN interruption is acceptable.
+
+- [ ] Measure how long all tunnels take to reconnect after `ipsec restart`; `FULL_RESTART_SETTLE_SECONDS` (300) must be longer
+- [ ] Check whether 3 (`MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS`) is enough for a site that comes back after a restart
 
 ## Medium Priority
 

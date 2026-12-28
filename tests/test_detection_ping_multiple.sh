@@ -14,6 +14,10 @@ source "${BATS_TEST_DIRNAME}/../lib/detection.sh"
 # shellcheck source=../lib/logging.sh
 source "${BATS_TEST_DIRNAME}/../lib/logging.sh"
 
+# Source state functions for the check_vpn_status tests
+# shellcheck source=../lib/state.sh
+source "${BATS_TEST_DIRNAME}/../lib/state.sh"
+
 # ============================================================================
 # MULTIPLE INTERNAL IPS PING LOGIC TESTS
 # ============================================================================
@@ -290,4 +294,35 @@ EOF
 		first_ip=$(head -n1 "$ping_log")
 		assert_equal "$first_ip" "192.168.1.1"
 	fi
+}
+
+# bats test_tags=category:high-risk,priority:critical
+@test "check_vpn_status - dead first internal IP does not fail a healthy tunnel" {
+	# Purpose: The 30% threshold must hold in the primary (xfrm) check too, not only in the optional ping check
+	# Expected: 2 of 3 internal IPs answer and bytes increase, so the VPN is healthy
+	# Importance: A failure here deletes the SAs of a healthy tunnel and then restarts all tunnels
+	setup_test_environment
+	export ENABLE_PING_CHECK=1
+	setup_mock_vpn_environment "${TEST_PEER_IP}" 5000
+	mock_ping_selective "10.0.0.2" "10.0.0.3" >/dev/null
+	add_mock_to_path
+	set_peer_state "NYC" "${TEST_PEER_IP}" "last_bytes" "1000"
+
+	run check_vpn_status "${TEST_PEER_IP}" "10.0.0.1 10.0.0.2 10.0.0.3" "NYC"
+	assert_success
+}
+
+# bats test_tags=category:high-risk,priority:critical
+@test "check_vpn_status - fails when no internal IP answers although bytes increase" {
+	# Purpose: Counterpart of the test above; the threshold must still detect a real routing issue
+	# Expected: 0 of 3 internal IPs answer, so the VPN check fails
+	setup_test_environment
+	export ENABLE_PING_CHECK=1
+	setup_mock_vpn_environment "${TEST_PEER_IP}" 5000
+	mock_ping_failure >/dev/null
+	add_mock_to_path
+	set_peer_state "NYC" "${TEST_PEER_IP}" "last_bytes" "1000"
+
+	run check_vpn_status "${TEST_PEER_IP}" "10.0.0.1 10.0.0.2 10.0.0.3" "NYC"
+	assert_failure
 }

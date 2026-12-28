@@ -12,7 +12,7 @@
 #   This file is safe to source multiple times (idempotent).
 #   Constants are only defined if not already set.
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # Time conversion constants (in seconds)
@@ -70,6 +70,11 @@
 # Prevents hangs from race conditions, test suite timing issues, or edge cases
 # Used when reading state files even after file_exists_and_readable checks
 [[ -z "${STATE_FILE_READ_TIMEOUT:-}" ]] && readonly STATE_FILE_READ_TIMEOUT=1
+
+# Time (in seconds) that tunnels get to reconnect after a complete restart (ipsec restart)
+# Once MAX_FULL_RESTARTS_WITH_HEALTHY_PEERS is reached, failures of all locations within this
+# time are taken for an effect of the restart, not for a reason to restart again
+[[ -z "${FULL_RESTART_SETTLE_SECONDS:-}" ]] && readonly FULL_RESTART_SETTLE_SECONDS=300
 
 # Error code constants
 # Standard exit codes for consistent error handling throughout the codebase

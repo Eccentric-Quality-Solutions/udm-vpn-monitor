@@ -3,7 +3,7 @@
 # Recovery orchestration functions for UDM VPN Monitor
 # Coordinates recovery actions across xfrm and IPsec recovery methods
 #
-# Version: 0.8.3
+# Version: 0.9.0
 #
 
 # shellcheck source=lib/recovery/recovery_verification.sh
@@ -427,8 +427,8 @@ _execute_xfrm_recovery_with_fallback() {
 		# xfrm recovery succeeded
 		if [[ "$tier" == "3" ]]; then
 			log_message "INFO" "$location_name" "${log_prefix}xfrm-based per-connection recovery successful for $ip_display"
-			# Record restart for rate limiting (even though it's per-connection)
-			record_restart
+			# Only one tunnel was reset, so this does not count as a restart
+			record_tier2_recovery
 		else
 			log_message "INFO" "$location_name" "xfrm-based surgical cleanup completed successfully for $ip_display"
 		fi
@@ -592,7 +592,7 @@ surgical_cleanup() {
 # Attempts per-connection recovery via xfrm if peer IP is provided and xfrm recovery is enabled.
 # Falls back to full restart if xfrm recovery fails or is disabled.
 # This is the most disruptive recovery action and should only be used after other methods fail.
-# Checks rate limiting before proceeding to prevent restart loops.
+# Checks a separate rate limit for each of the two actions to prevent restart loops.
 #
 # Arguments:
 #   $1: Optional peer IP address for per-connection recovery (if provided and xfrm enabled)
@@ -603,11 +603,11 @@ surgical_cleanup() {
 #   1: Restart failed (rate limited or command error)
 #
 # Actions:
-#   1. Checks rate limiting (prevents restart loops via check_rate_limit)
-#   2. If peer IP provided and xfrm enabled: attempts per-connection recovery
-#   3. If xfrm fails or disabled: records restart timestamp (record_restart)
-#   4. Executes 'ipsec restart' to restart all IPsec tunnels (if xfrm not used)
-#   5. Records restart timestamp for rate limiting (record_restart)
+#   1. If peer IP provided and xfrm enabled: attempts per-connection recovery, limited and
+#      recorded like Tier 2 (check_tier2_rate_limit, record_tier2_recovery)
+#   2. If xfrm fails or disabled: checks the restart limit (check_rate_limit)
+#   3. Records restart timestamp for rate limiting (record_restart)
+#   4. Executes 'ipsec restart' to restart all IPsec tunnels
 #
 # Side effects:
 #   - If xfrm recovery succeeds: Only affects the specified peer's tunnel
@@ -639,13 +639,6 @@ full_restart() {
 	local external_peer_ip="${1:-}"
 	local location_name="$2"
 
-	if ! check_rate_limit "$location_name"; then
-		# check_rate_limit() already logs detailed warning with reset time, countdown, and restart list
-		# Note: full_restart doesn't have access to internal_peer_ip, and location_name is already in log prefix
-		handle_error "ERROR" "$location_name" "Rate limit exceeded, skipping Tier 3 recovery (see previous warning for reset time and details)" 0
-		return 1
-	fi
-
 	# Select recovery strategy
 	declare -A recovery_info
 	if ! select_recovery_strategy "$external_peer_ip" 3 "recovery_info"; then
@@ -664,6 +657,11 @@ full_restart() {
 		((++attempt))
 		case "${recovery_info[strategy]}" in
 		"xfrm")
+			# Without an SA there is nothing to reset, and the limit must not hold back the restart
+			if check_ipsec_phase2 "$external_peer_ip" && ! check_tier2_rate_limit "$location_name"; then
+				handle_error "WARNING" "$location_name" "Tier 2 rate limit exceeded, skipping Tier 3 reset of this tunnel"
+				return 1
+			fi
 			# Call helper and capture return code (not stdout - function uses return, not echo)
 			_execute_xfrm_recovery_with_fallback "$external_peer_ip" "$location_name" 3 "recovery_info" "Tier 3: " "full restart"
 			local xfrm_result=$?
@@ -691,6 +689,14 @@ full_restart() {
 			esac
 			;;
 		"ipsec_restart")
+			if ! check_rate_limit "$location_name"; then
+				# check_rate_limit() already logs detailed warning with reset time, countdown, and restart list
+				# Note: full_restart doesn't have access to internal_peer_ip, and location_name is already in log prefix
+				handle_error "ERROR" "$location_name" "Rate limit exceeded, skipping Tier 3 recovery (see previous warning for reset time and details)" 0
+				# The selective reset may have stored its method; it must not be named when the VPN returns by itself
+				[[ -n "$external_peer_ip" ]] && clear_recovery_method "$location_name" "$external_peer_ip"
+				return 1
+			fi
 			# Record restart before executing
 			record_restart
 			if execute_ipsec_restart "$external_peer_ip" "$location_name"; then
@@ -1047,23 +1053,20 @@ determine_recovery_action() {
 	if [[ "$failure_count" -ge "$TIER3_THRESHOLD" ]]; then
 		recovery_attempted=1
 		if [[ "${NO_ESCALATE:-0}" -eq 1 ]]; then
-			if ! check_rate_limit "$location_name"; then
+			# Do not record_restart here: nothing was restarted, and the record would block real recovery
+			declare -A recovery_info
+			if ! select_recovery_strategy "$external_peer_ip" 3 "recovery_info"; then
+				# No recovery strategy available - log Tier 3 reached but no strategy available
+				log_message "WARNING" "$location_name" "Tier 3: Recovery threshold reached for $ip_display but no recovery strategy available (skipped in fake mode)"
+			elif [[ "${recovery_info[strategy]}" == "xfrm" ]] && check_ipsec_phase2 "$external_peer_ip"; then
+				# Without an SA, a real run falls back to the full restart below
+				log_message "INFO" "$location_name" "Tier 3: Would attempt xfrm-based per-connection recovery for $ip_display (skipped in fake mode)"
+			elif ! check_rate_limit "$location_name"; then
 				# check_rate_limit() already logs "Rate limit exceeded" via handle_error
 				# location_name should always be provided in production code
 				log_message "INFO" "${location_name:-SYSTEM}" "Tier 3: Would attempt IPsec restart (skipped in fake mode, rate limit would prevent)"
 			else
-				# In fake mode, still record restart for cleanup purposes (prevents restart count file from growing)
-				# but skip the actual restart command
-				record_restart
-				declare -A recovery_info
-				if ! select_recovery_strategy "$external_peer_ip" 3 "recovery_info"; then
-					# No recovery strategy available - log Tier 3 reached but no strategy available
-					log_message "WARNING" "$location_name" "Tier 3: Recovery threshold reached for $ip_display but no recovery strategy available (skipped in fake mode)"
-				elif [[ "${recovery_info[strategy]}" == "xfrm" ]]; then
-					log_message "INFO" "$location_name" "Tier 3: Would attempt xfrm-based per-connection recovery for $ip_display (skipped in fake mode)"
-				else
-					log_message "INFO" "$location_name" "Tier 3: Would attempt full IPsec restart (affects all tunnels, skipped in fake mode)"
-				fi
+				log_message "INFO" "$location_name" "Tier 3: Would attempt full IPsec restart (affects all tunnels, skipped in fake mode)"
 			fi
 		else
 			log_message "INFO" "$location_name" "Tier 3: Attempting IPsec restart for $ip_display"

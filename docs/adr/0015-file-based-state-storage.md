@@ -45,7 +45,7 @@ We will use file-based state storage with plain text files in `/data/vpn-monitor
   - Per-location, per-peer idle detection: `state/idle_detected_<location>_<peer_ip>`
   - Per-location, per-peer failure type: `state/failure_type_<location>_<peer_ip>`
   - Per-location, per-peer last status log: `state/last_status_log_<location>_<peer_ip>`
-  - Restart timestamps: `state/restart_count` (Unix timestamps of Tier 3 recovery actions only: full IPsec restarts and successful xfrm-based per-connection recovery)
+  - Restart timestamps: `state/restart_count` (Unix timestamps of full IPsec restarts at Tier 3 only; xfrm-based per-connection recovery is in `state/tier2_recovery_count`)
   - Cooldown expiration: `cooldown_until`
 - **File Format**: Plain text with simple value storage
 - **Atomic Operations**: Write-tmp-move pattern ensures atomic updates
