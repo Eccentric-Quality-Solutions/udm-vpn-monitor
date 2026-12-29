@@ -3,7 +3,7 @@
 # Ping detection functions for UDM VPN Monitor
 # Handles ping-based connectivity checks (single and multiple IPs)
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Load only once: modules source each other, which would load this file many times
@@ -190,6 +190,21 @@ build_ping_command() {
 	return 0
 }
 
+# Print the time limit in seconds for a whole ping command
+#
+# Pings are sent one second apart, and the last one waits up to the per-packet timeout, so a
+# ping without any reply takes (count - 1 + timeout) seconds. The limit is one second longer.
+#
+# Arguments:
+#   $1: ping_count (integer) - Number of packets (ping -c)
+#   $2: ping_timeout (integer) - Timeout per packet in seconds (ping -W)
+#
+# Returns:
+#   0: Always
+get_ping_wrapper_timeout() {
+	echo $(($1 + $2))
+}
+
 # Check ping connectivity to target IP
 #
 # Performs a ping connectivity check to the specified target IP address.
@@ -258,21 +273,8 @@ check_ping_connectivity() {
 	# -c: count of packets, -q: quiet (summary only), -W: timeout per packet
 	# -I: source IP address (if local_ip provided)
 	# Wrap ping commands with timeout to prevent hanging
-	# Calculate timeout wrapper: min(ping_timeout + 1, min(ping_count * ping_timeout + 1, 5))
-	# This ensures we catch hanging commands quickly while allowing normal pings to complete
-	local quick_timeout=$((ping_timeout + 1))
-	local normal_timeout=$((ping_count * ping_timeout + 1))
-	# Cap normal timeout at 5 seconds for responsiveness
-	if [[ $normal_timeout -gt 5 ]]; then
-		normal_timeout=5
-	fi
-	# Use the smaller timeout to catch hangs quickly
 	local ping_wrapper_timeout
-	if [[ $quick_timeout -lt $normal_timeout ]]; then
-		ping_wrapper_timeout=$quick_timeout
-	else
-		ping_wrapper_timeout=$normal_timeout
-	fi
+	ping_wrapper_timeout=$(get_ping_wrapper_timeout "$ping_count" "$ping_timeout")
 	local ping_result
 	local ping_success=0
 	local ping_exit_code=0
@@ -284,8 +286,8 @@ check_ping_connectivity() {
 			ping_success=1
 		else
 			ping_exit_code=$?
-			# If timeout wrapper triggered (exit 124), ping hung - don't try fallbacks
-			if [[ $ping_exit_code -eq 124 ]]; then
+			# Exit 124: ping hung. Exit 1: ping ran, but no reply came. Neither is about -W - don't try fallbacks
+			if [[ $ping_exit_code -eq 124 ]] || [[ $ping_exit_code -eq 1 ]]; then
 				ping_success=0
 			# Try without -W flag as fallback (some ping implementations don't support -W)
 			# Still use timeout wrapper to prevent hanging

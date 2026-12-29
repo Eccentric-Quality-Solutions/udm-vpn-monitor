@@ -3,7 +3,7 @@
 # Keepalive daemon control for UDM VPN Monitor
 # Shared by install.sh, uninstall.sh, and vpn-monitor-control.sh
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 KEEPALIVE_SYSTEMD_UNIT="vpn-keepalive"

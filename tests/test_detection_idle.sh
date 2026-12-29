@@ -176,7 +176,7 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # bats test_tags=category:high-risk,priority:medium
 @test "Idle tunnel - Ping check disabled, idle not detected" {
 	# Purpose: Test verifies that idle tunnel is not detected when ping check is disabled
-	# Expected: Tunnel is marked as suspect/failed when bytes not increasing and ping disabled
+	# Expected: Tunnel is marked as suspect, but not failed, when bytes not increasing and ping disabled
 	# Importance: Ping check is required for idle tunnel detection
 	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_PING_CHECK=0' 'LOCATION_TEST_INTERNAL="10.0.0.1"'
 
@@ -197,8 +197,9 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	# Should not detect idle tunnel (ping disabled)
 	assert_success
 	assert_file_exist "$LOG_FILE"
-	# Should mark as suspect/failed (bytes not increasing, ping disabled)
-	assert_log_contains_any "$LOG_FILE" "suspect" "bytes not increasing"
+	assert_log_contains "$LOG_FILE" "bytes not increasing"
+	assert_log_contains "$LOG_FILE" "not counted as a failure"
+	assert_log_not_contains "$LOG_FILE" "VPN check failed"
 
 	# Idle state should not be set
 	# setup_location_vpn_monitor creates location "TEST" from LOCATION_TEST_EXTERNAL
@@ -207,6 +208,36 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 	if [[ -f "$idle_file" ]]; then
 		fail "Idle state should not be set when ping check is disabled"
 	fi
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:high-risk,priority:critical
+@test "Idle tunnel - No internal IP, unchanged bytes never lead to recovery" {
+	# Purpose: Test verifies that a tunnel without traffic is left alone when no internal IP can be pinged
+	# Expected: Failure count stays 0 over as many runs as Tier 3 needs, and nothing is deleted or restarted
+	# Importance: Otherwise a quiet minute cuts a healthy tunnel, and then all tunnels
+	# The helper adds an internal IP by default, so clear it
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_PING_CHECK=1' 'LOCATION_TEST_INTERNAL=""' \
+		'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=2' 'TIER3_THRESHOLD=3' 'ENABLE_NETWORK_PARTITION_CHECK=0'
+	source_function "get_peer_state"
+	mock_ping_failure >/dev/null
+	add_mock_to_path
+
+	# Traffic before (1000), and a new tunnel that never had any (0)
+	local bytes
+	for bytes in 1000 0; do
+		set_peer_state "TEST" "${TEST_PEER_IP}" "last_bytes" "$bytes"
+		mock_ip_xfrm_state "${TEST_PEER_IP}" "$bytes" >/dev/null
+		local i
+		for i in 1 2 3; do
+			run bash "$TEST_SCRIPT" --fake
+			assert_success
+		done
+		assert_equal "$(get_peer_state "TEST" "${TEST_PEER_IP}" "failure_count" "0")" "0"
+	done
+	assert_log_contains "$LOG_FILE" "not counted as a failure"
+	assert_log_not_contains "$LOG_FILE" "Would attempt"
 
 	remove_mock_from_path
 }

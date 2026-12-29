@@ -3,7 +3,7 @@
 # Operating mode state management for UDM VPN Monitor
 # Persists running/stopped/paused/observe-only modes in state/operating_mode
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Valid operating mode values

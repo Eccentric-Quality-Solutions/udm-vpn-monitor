@@ -3854,7 +3854,7 @@ source_lockfile_module() {
 # bats test_tags=category:unit
 @test "check_byte_counters handles bytes=0 after rekey" {
 	# Purpose: Test verifies that check_byte_counters function handles bytes=0 correctly after SA rekey
-	# Expected: Function detects rekey, resets byte counter to 0, and returns failure (idle detected)
+	# Expected: Function detects rekey, resets byte counter to 0, and passes (an idle tunnel stays at 0 after a rekey)
 	# Importance: Bytes=0 handling after rekey enables proper idle detection when no traffic has occurred
 	# Set up environment
 	STATE_DIR="${TEST_DIR}"
@@ -3877,7 +3877,8 @@ source_lockfile_module() {
 
 	# Check with new SPI (rekey) but bytes=0
 	run check_byte_counters "TEST" "0" "203.0.113.1" "0x87654321"
-	assert_failure
+	assert_success
+	assert_output --partial "not counted as a failure"
 
 	# Verify byte counter baseline was reset (rekey detected)
 	local last_bytes

@@ -843,13 +843,13 @@ EOF
 	# Source required functions
 	source_function "check_byte_counters"
 
-	# Test 1: Bytes static (current == last) with ping check disabled - should fail (return 1); cannot verify health without ping
+	# Test 1: Bytes static (current == last) with ping check disabled - should pass; without ping, idle and broken look the same
 	# Note: Call function directly (not with 'run') so diagnostic variable is set in current shell
 	local diagnostic=""
-	if check_byte_counters "$location_name" "1000" "$peer_ip" "" "$internal_peer_ip" "diagnostic"; then
-		fail "check_byte_counters should fail when bytes are static and ping disabled (cannot verify health)"
+	if ! check_byte_counters "$location_name" "1000" "$peer_ip" "" "$internal_peer_ip" "diagnostic"; then
+		fail "check_byte_counters should pass when bytes are static and ping disabled (cannot tell idle from broken)"
 	fi
-	# Verify diagnostic was populated with failure/suspect reason
+	# Verify diagnostic was populated with suspect reason
 	[[ -n "$diagnostic" ]] || fail "Diagnostic variable should be populated"
 	[[ "$diagnostic" == *"bytes not increasing"* ]] || fail "Diagnostic should mention 'bytes not increasing'"
 	[[ "$diagnostic" == *"current=1000"* ]] || fail "Diagnostic should include current byte count"
@@ -879,11 +879,11 @@ EOF
 	[[ "$diagnostic" == *"bytes dropped to 0"* ]] || fail "Diagnostic should mention 'bytes dropped to 0'"
 	[[ "$diagnostic" == *"was 5000"* ]] || fail "Diagnostic should include previous byte count"
 
-	# Test 4: First check with zero bytes and ping disabled - should populate diagnostic
+	# Test 4: First check with zero bytes and ping disabled - should pass and populate diagnostic
 	set_peer_state "$location_name" "$peer_ip" "last_bytes" "0"
 	diagnostic=""
-	if check_byte_counters "$location_name" "0" "$peer_ip" "" "$internal_peer_ip" "diagnostic"; then
-		fail "check_byte_counters should fail on first check with zero bytes and ping disabled"
+	if ! check_byte_counters "$location_name" "0" "$peer_ip" "" "$internal_peer_ip" "diagnostic"; then
+		fail "check_byte_counters should pass on first check with zero bytes and ping disabled"
 	fi
 	# Verify diagnostic was populated with first check reason
 	[[ -n "$diagnostic" ]] || fail "Diagnostic variable should be populated"

@@ -2,7 +2,11 @@
 
 All notable changes to the UDM VPN Monitor project will be documented in this file.
 
-## Unreleased
+## 0.9.1 - 2026-12-28
+
+### Fixed
+- **Idle tunnel without an internal IP was treated as broken**: Without a ping to an internal IP (none configured, or `ENABLE_PING_CHECK=0`), about 40 seconds without traffic were enough to delete the tunnel and then restart all tunnels. Unchanged byte counters are now logged as a warning and not counted as a failure. A tunnel that is stuck although its SA exists is therefore no longer recovered at such a location; configure internal IPs to detect it. See ADR-0014.
+- **`PING_COUNT` of 4 or more made every ping fail**: The time limit for the ping command was 3 seconds by default, although pings are sent one second apart. It is now `PING_COUNT + PING_TIMEOUT` seconds, also in `vpn-keepalive.sh`. A ping without a reply is no longer repeated without `-W`.
 
 ### Changed
 - **Faster start**: Library modules that other modules also load (`common.sh`, `logging.sh`, `constants.sh`, `detection.sh` and three detection modules) are now loaded once per run. `common.sh` was loaded about 100 times.

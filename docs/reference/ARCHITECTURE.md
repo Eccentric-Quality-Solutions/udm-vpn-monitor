@@ -503,7 +503,7 @@ Ping check is **enabled by default** (`ENABLE_PING_CHECK=1`). When enabled:
 
 - **xfrm passes** → VPN OK; no fallback.
 - **xfrm fails, diagnostic does not contain "SA exists"** (no SA, or xfrm command error) → **ipsec status runs**. If ipsec finds the connection, VPN is marked OK.
-- **xfrm fails, diagnostic contains "SA exists"** (SA found but validation failed: e.g. ping timeout, bytes not increasing, bytes decreased) → **ipsec fallback is skipped**; result stays failed. This avoids ipsec status (which can still show "established" when the tunnel is broken) from resetting the failure count and blocking recovery.
+- **xfrm fails, diagnostic contains "SA exists"** (SA found but validation failed: e.g. ping timeout, bytes decreased) → **ipsec fallback is skipped**; result stays failed. This avoids ipsec status (which can still show "established" when the tunnel is broken) from resetting the failure count and blocking recovery.
 
 ```mermaid
 flowchart TD
@@ -530,7 +530,7 @@ flowchart TD
 |-------------|-----------------------|----------------------|----------------------------------|
 | Pass        | —                     | No                   | OK                               |
 | Fail        | No SA / xfrm error    | **Yes**              | OK (if ipsec finds connection)   |
-| Fail        | "SA exists" (e.g. ping failed, bytes not increasing) | **No**  | Failed (stays failed)            |
+| Fail        | "SA exists" (e.g. ping failed, bytes decreased) | **No**  | Failed (stays failed)            |
 
 So: **xfrm fails but ping passes** — ipsec status runs only when the failure was **no SA** (or xfrm error). When the failure is "SA exists" (validation failed), we never run ipsec; in those paths ping has already been used inside xfrm and did not pass (otherwise xfrm would have passed).
 
@@ -1638,7 +1638,7 @@ The following improvements have been implemented to enhance system reliability a
 9. **Network Command Timeout Handling**: Network commands that may hang are wrapped with `timeout` command to prevent indefinite blocking:
    - **Pattern**: Wrap potentially hanging network commands with `timeout` wrapper
    - **Implementation**: Check for `timeout` command availability, wrap command with calculated timeout value
-   - **Timeout Calculation**: Use reasonable timeout based on expected command duration (e.g., `ping_count * ping_timeout + 1` seconds, capped at reasonable maximum)
+   - **Timeout Calculation**: Use reasonable timeout based on expected command duration (e.g., `ping_count + ping_timeout` seconds for ping, which sends one packet per second)
    - **Exit Code Handling**: Detect timeout exit code (124) and provide specific error messages
    - **Fallback**: If `timeout` command unavailable, run command without wrapper (shouldn't happen on UDM)
    - **Examples**:

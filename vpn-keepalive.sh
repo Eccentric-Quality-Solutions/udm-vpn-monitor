@@ -6,7 +6,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Strict error handling: exit on error, undefined vars, pipe failures
@@ -22,7 +22,7 @@ PIDFILE="${STATE_DIR}/vpn-keepalive.pid"
 LOG_FILE="${LOGS_DIR}/vpn-keepalive.log"
 
 # Script version
-SCRIPT_VERSION="0.9.0"
+SCRIPT_VERSION="0.9.1"
 
 # Source library modules
 # shellcheck source=lib/logging.sh
@@ -381,22 +381,9 @@ start_daemon() {
 					# Only log failures, not successes (to reduce log noise)
 					# UDM runs Linux, so we use Linux-style ping (-W flag)
 					# Wrap ping commands with timeout to prevent hanging
-					# Calculate timeout wrapper: min(ping_timeout + 1, min(ping_count * ping_timeout + 1, 5))
-					# This ensures we catch hanging commands quickly while allowing normal pings to complete
 					local ping_timeout="${PING_TIMEOUT:-2}"
-					local quick_timeout=$((ping_timeout + 1))
-					local normal_timeout=$((keepalive_ping_count * ping_timeout + 1))
-					# Cap normal timeout at 5 seconds for responsiveness
-					if [[ $normal_timeout -gt 5 ]]; then
-						normal_timeout=5
-					fi
-					# Use the smaller timeout to catch hangs quickly
 					local ping_wrapper_timeout
-					if [[ $quick_timeout -lt $normal_timeout ]]; then
-						ping_wrapper_timeout=$quick_timeout
-					else
-						ping_wrapper_timeout=$normal_timeout
-					fi
+					ping_wrapper_timeout=$(get_ping_wrapper_timeout "$keepalive_ping_count" "$ping_timeout")
 
 					local ping_success=0
 					# Use Linux-style ping with timeout wrapper
@@ -406,9 +393,9 @@ start_daemon() {
 							ping_success=1
 						else
 							local ping_exit_code=$?
-							# If timeout occurred (exit code 124), don't try fallbacks
-							if [[ $ping_exit_code -ne 124 ]]; then
-								# Try without timeout flag as fallback (only if not timeout)
+							# Exit 124: ping hung. Exit 1: ping ran, but no reply came. Neither is about -W - don't try fallbacks
+							if [[ $ping_exit_code -ne 124 ]] && [[ $ping_exit_code -ne 1 ]]; then
+								# Try without timeout flag as fallback
 								if timeout "$ping_wrapper_timeout" "$ping_cmd" "${ping_args[@]}" -c "$keepalive_ping_count" -q "$ping_target" >/dev/null 2>&1; then
 									ping_success=1
 								fi

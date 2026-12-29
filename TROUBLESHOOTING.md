@@ -273,7 +273,7 @@ service cron status
 If pings time out repeatedly but the monitor never triggers recovery:
 
 1. **Ping check not used for this location**  
-   The monitor only uses ping when **ENABLE_PING_CHECK=1** and the location has **internal IP(s)** configured (e.g. `INTERNAL_PEER_IP` or per-location internal IPs). If either is missing, the VPN is considered OK whenever xfrm byte counters show traffic; ping is not run in that path, so timeouts (e.g. from manual pings) do not affect the result.  
+   The monitor only uses ping when **ENABLE_PING_CHECK=1** and the location has **internal IP(s)** configured (e.g. `INTERNAL_PEER_IP` or per-location internal IPs). If either is missing, the VPN is considered OK whenever xfrm byte counters show traffic, and also when they stay the same (logged as "not counted as a failure"); ping is not run in that path, so timeouts (e.g. from manual pings) do not affect the result.  
    **Fix:** Set `ENABLE_PING_CHECK=1` and configure internal IPs for the location so ping runs and failures are counted.
 
 2. **Recovery needs consecutive failures**  

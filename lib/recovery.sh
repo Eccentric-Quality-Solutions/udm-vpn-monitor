@@ -3,7 +3,7 @@
 # Recovery actions for UDM VPN Monitor
 # Implements tiered recovery: logging → surgical cleanup → full restart
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 # Aggregate entry point: sources the decomposed recovery modules in dependency
 # order. Implementation lives under lib/recovery/ for organization and testing.

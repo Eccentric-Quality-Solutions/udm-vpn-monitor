@@ -26,6 +26,8 @@ load fixtures/vpn_at_tier
 	# Expected: Script attempts all recovery methods, logs failures, and continues without crashing
 	# Importance: Cascading failures can occur in production; script must handle them robustly
 	setup_vpn_at_tier_fixture 2 "${TEST_PEER_IP}" 'ENABLE_XFRM_RECOVERY=1' 'ENABLE_TIER2_IPSEC_RELOAD=1' 'ENABLE_NETWORK_PARTITION_CHECK=0' 'ENABLE_PING_CHECK=0' || fail "Fixture setup failed"
+	# Bytes dropped to 0: a failure also without ping
+	set_peer_state "TEST" "${TEST_PEER_IP}" "last_bytes" "5000"
 
 	# Mock ip command - xfrm recovery fails (can't delete SAs)
 	local mock_ip="${TEST_DIR}/ip"

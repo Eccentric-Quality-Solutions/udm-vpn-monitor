@@ -2139,7 +2139,7 @@ High-risk but fast (default fast set): `test_logging.sh`, `test_connection.sh`, 
 
 **Total (slow file set)**: ~307 tests
 
-**Total Test Count**: ~1943 tests across 101 test files (~1636 fast by default, ~307 in the slow file set)
+**Total Test Count**: ~1946 tests across 101 test files (~1639 fast by default, ~307 in the slow file set)
 
 **Note**: Slow tests are automatically included in CI/CD via the `RUN_SLOW_TESTS=1` environment variable (see `.github/workflows/tests.yml`).
 

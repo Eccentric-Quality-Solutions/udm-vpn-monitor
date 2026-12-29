@@ -3,7 +3,7 @@
 # IPsec-based recovery functions for UDM VPN Monitor
 # Implements IPsec reload and restart recovery actions
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # shellcheck source=lib/recovery/constants.sh

@@ -3,7 +3,7 @@
 # Network partition check statistics tracking
 # Handles success/failure counting and hourly summary logging for network partition checks
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Track network partition check result

@@ -576,8 +576,8 @@ EOF
 # bats test_tags=category:unit
 @test "ping timeout wrapper calculation - verifies correct timeout values for different inputs" {
 	# Purpose: Test that the ping timeout wrapper calculation works correctly
-	# Expected: Timeout wrapper should be min(ping_timeout + 1, min(ping_count * ping_timeout + 1, 5))
-	# Importance: Validates the refactored timeout calculation logic
+	# Expected: Timeout wrapper should be ping_count + ping_timeout
+	# Importance: Pings are sent one second apart, so a shorter limit makes a healthy ping fail
 	setup_ping_optional_test
 
 	local location_name="TEST"
@@ -627,7 +627,6 @@ EOF
 	export -f build_route_message
 
 	# Test case 1: ping_timeout=1, ping_count=1
-	# Expected: quick_timeout=2, normal_timeout=2, result=2
 	rm -f "${timeout_log}"
 	export PING_TIMEOUT=1
 	export PING_COUNT=1
@@ -636,12 +635,10 @@ EOF
 	if [[ -f "${timeout_log}" ]]; then
 		local logged_timeout
 		logged_timeout=$(head -n1 "${timeout_log}" 2>/dev/null || echo "")
-		# Timeout should be 2 (min(2, 2) = 2)
 		assert_equal "$logged_timeout" "2"
 	fi
 
 	# Test case 2: ping_timeout=2, ping_count=10
-	# Expected: quick_timeout=3, normal_timeout=21 (capped at 5), result=3
 	rm -f "${timeout_log}"
 	export PING_TIMEOUT=2
 	export PING_COUNT=10
@@ -650,12 +647,10 @@ EOF
 	if [[ -f "${timeout_log}" ]]; then
 		local logged_timeout
 		logged_timeout=$(head -n1 "${timeout_log}" 2>/dev/null || echo "")
-		# Timeout should be 3 (min(3, 5) = 3)
-		assert_equal "$logged_timeout" "3"
+		assert_equal "$logged_timeout" "12"
 	fi
 
 	# Test case 3: ping_timeout=1, ping_count=5
-	# Expected: quick_timeout=2, normal_timeout=6 (capped at 5), result=2
 	rm -f "${timeout_log}"
 	export PING_TIMEOUT=1
 	export PING_COUNT=5
@@ -664,12 +659,10 @@ EOF
 	if [[ -f "${timeout_log}" ]]; then
 		local logged_timeout
 		logged_timeout=$(head -n1 "${timeout_log}" 2>/dev/null || echo "")
-		# Timeout should be 2 (min(2, 5) = 2)
-		assert_equal "$logged_timeout" "2"
+		assert_equal "$logged_timeout" "6"
 	fi
 
 	# Test case 4: ping_timeout=3, ping_count=1
-	# Expected: quick_timeout=4, normal_timeout=4, result=4
 	rm -f "${timeout_log}"
 	export PING_TIMEOUT=3
 	export PING_COUNT=1
@@ -678,9 +671,53 @@ EOF
 	if [[ -f "${timeout_log}" ]]; then
 		local logged_timeout
 		logged_timeout=$(head -n1 "${timeout_log}" 2>/dev/null || echo "")
-		# Timeout should be 4 (min(4, 4) = 4)
 		assert_equal "$logged_timeout" "4"
 	fi
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:unit,priority:high
+@test "check_ping_connectivity - PING_COUNT of 4 passes when each ping takes a second" {
+	# Purpose: Test verifies that the time limit leaves room for all pings
+	# Expected: Ping check passes with the default PING_TIMEOUT
+	# Importance: A healthy tunnel was deleted when PING_COUNT was 4 or more
+	setup_ping_optional_test
+	cat >"${TEST_DIR}/ping" <<'EOF'
+#!/bin/bash
+# 4 packets, one second apart, like the real ping
+sleep 3
+echo "4 packets transmitted, 4 received, 0% packet loss, time 3004ms"
+EOF
+	chmod +x "${TEST_DIR}/ping"
+	add_mock_to_path
+
+	export PING_COUNT=4 PING_TIMEOUT=2
+	run check_ping_connectivity "${TEST_PEER_IP}" "" "TEST"
+	assert_success
+
+	remove_mock_from_path
+}
+
+# bats test_tags=category:unit,priority:medium
+@test "check_ping_connectivity - ping without reply is not repeated without -W" {
+	# Purpose: Test verifies that the fallback without -W runs only when ping rejects its options (exit code 2)
+	# Expected: One ping call after exit code 1, two calls after exit code 2
+	# Importance: A repeated ping doubles the time that a dead location takes to check
+	setup_ping_optional_test
+	local code
+	for code in 1 2; do
+		cat >"${TEST_DIR}/ping" <<EOF
+#!/bin/bash
+echo call >>"${TEST_DIR}/ping_calls_${code}"
+exit ${code}
+EOF
+		chmod +x "${TEST_DIR}/ping"
+		add_mock_to_path
+		run check_ping_connectivity "${TEST_PEER_IP}" "" "TEST"
+		assert_failure
+		assert_equal "$(wc -l <"${TEST_DIR}/ping_calls_${code}")" "$code"
+	done
 
 	remove_mock_from_path
 }

@@ -1571,9 +1571,9 @@ if [[ "$current_bytes" -eq 0 ]]; then
                 return 1
             fi
         else
-            # Ping check disabled or internal_peer_ip not provided - fail-safe behavior
-            handle_error "WARNING" "SYSTEM" "VPN suspect: SA exists but bytes=0 (first check, may be idle, ping check disabled)"
-            return 1
+            # Ping check disabled or internal_peer_ip not provided - cannot tell idle from broken, so not a failure
+            handle_error "WARNING" "SYSTEM" "VPN suspect: SA exists but bytes=0 (first check, may be idle, ping check disabled) - not counted as a failure"
+            return 0
         fi
     else
         # Bytes dropped to zero after previously having traffic - likely broken
@@ -1594,7 +1594,7 @@ fi
 
 **Key Points:**
 - Use supplementary diagnostics (like ping checks) when primary validation may produce false positives
-- Maintain fail-safe behavior: if supplementary diagnostics are unavailable, default to conservative (fail-safe) behavior
+- If supplementary diagnostics are unavailable, log a warning and do not trigger recovery: recovery cuts a tunnel that may be healthy
 - Only use supplementary diagnostics when they provide meaningful additional information
 - Log the diagnostic result clearly to help with troubleshooting
 
@@ -3040,21 +3040,9 @@ else
 fi
 
 # ✅ GOOD: Calculate timeout based on command parameters
-# For ping: min(ping_timeout + 1, min(ping_count * ping_timeout + 1, 5))
-# This ensures we catch hanging commands quickly while allowing normal pings to complete
-local quick_timeout=$((ping_timeout + 1))
-local normal_timeout=$((ping_count * ping_timeout + 1))
-# Cap normal timeout at 5 seconds for responsiveness
-if [[ $normal_timeout -gt 5 ]]; then
-    normal_timeout=5
-fi
-# Use the smaller timeout to catch hangs quickly
+# For ping: count + timeout, because pings are sent one second apart (get_ping_wrapper_timeout)
 local ping_wrapper_timeout
-if [[ $quick_timeout -lt $normal_timeout ]]; then
-    ping_wrapper_timeout=$quick_timeout
-else
-    ping_wrapper_timeout=$normal_timeout
-fi
+ping_wrapper_timeout=$(get_ping_wrapper_timeout "$ping_count" "$ping_timeout")
 
 if check_command_available "timeout"; then
     ping_result=$(timeout "$ping_wrapper_timeout" ping -c "$ping_count" -W "$ping_timeout" "$target_ip" 2>&1)

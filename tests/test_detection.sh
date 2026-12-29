@@ -23,18 +23,19 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 # ============================================================================
 
 # bats test_tags=slow,category:high-risk,priority:high
-@test "xfrm SA exists but byte counter is exactly 0 - should detect bytes=0 as suspect condition" {
-	# Purpose: Test verifies that the detection function correctly identifies VPN failures when xfrm SA exists but byte counter is exactly 0, indicating no traffic has passed through the tunnel.
-	# Expected: Function detects bytes=0 as suspect condition and may mark VPN as failed.
-	# Importance: Zero byte counter indicates VPN tunnel is established but not passing traffic, a failure condition.
+@test "xfrm SA exists but byte counter is exactly 0 - should warn, but not count a failure" {
+	# Purpose: Test verifies that the detection function warns when xfrm SA exists but byte counter is exactly 0 and no internal IP can be pinged.
+	# Expected: bytes=0 is logged as suspect, but not counted as a failure.
+	# Importance: A new tunnel without traffic looks the same as a broken one; recovery would cut it.
 	# Test Category: VPN status detection
 	setup_vpn_bytes_zero_fixture "${TEST_PEER_IP}" "0x12345678" 'ENABLE_NETWORK_PARTITION_CHECK=0' || fail "Fixture setup failed"
 
 	run bash "$TEST_SCRIPT" --fake
 
-	# Should detect bytes=0 as suspect (may fail VPN check)
 	assert_file_exist "$LOG_FILE"
-	assert_log_contains_any "$LOG_FILE" "bytes=0" "suspect"
+	assert_log_contains "$LOG_FILE" "suspect: SA exists but bytes=0"
+	assert_log_contains "$LOG_FILE" "not counted as a failure"
+	assert_log_not_contains "$LOG_FILE" "VPN check failed"
 
 	remove_mock_from_path
 }
@@ -65,10 +66,10 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 }
 
 # bats test_tags=category:high-risk,priority:high
-@test "xfrm SA exists but byte counter stays same - should detect bytes not increasing and mark VPN as suspect" {
-	# Purpose: Test verifies that the detection function correctly identifies VPN failures when byte counter remains unchanged between checks, indicating no traffic is passing through the tunnel.
-	# Expected: Function detects bytes not increasing and marks VPN as suspect or failed.
-	# Importance: Stagnant byte counters indicate VPN tunnel is not passing traffic, a critical failure condition.
+@test "xfrm SA exists but byte counter stays same without ping - should warn, but not count a failure" {
+	# Purpose: Test verifies that the detection function warns when byte counter remains unchanged between checks and ping is disabled.
+	# Expected: Function logs the VPN as suspect, but does not count a failure.
+	# Importance: Without ping, an idle tunnel looks the same as a broken one; recovery would cut it.
 	# Test Category: VPN status detection
 	# Disable ping check so that bytes not increasing is detected as suspect (not idle but healthy)
 	setup_vpn_failing_fixture "${TEST_PEER_IP}" 0 1000 1000 "0x12345678" 'ENABLE_PING_CHECK=0' || fail "Fixture setup failed"
@@ -77,7 +78,9 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	# Should detect bytes not increasing
 	assert_file_exist "$LOG_FILE"
-	assert_log_contains_any "$LOG_FILE" "bytes not increasing" "suspect"
+	assert_log_contains "$LOG_FILE" "bytes not increasing"
+	assert_log_contains "$LOG_FILE" "not counted as a failure"
+	assert_log_not_contains "$LOG_FILE" "VPN check failed"
 
 	remove_mock_from_path
 }
@@ -1190,12 +1193,12 @@ EOF
 }
 
 # bats test_tags=category:high-risk,priority:medium
-@test "Failure type routing_issue - Phase 2 SA exists but bytes not increasing" {
-	# Purpose: Test verifies that failure type "routing_issue" is detected when SA exists but bytes not increasing
+@test "Failure type routing_issue - Phase 2 SA exists but bytes decreased" {
+	# Purpose: Test verifies that failure type "routing_issue" is detected when SA exists but bytes decreased
 	# Expected: Failure type is detected as "routing_issue" when SA exists but traffic not flowing
 	# Importance: Enables targeted recovery strategies for routing issues
-	# Disable ping check so that bytes not increasing is treated as a routing issue, not idle tunnel
-	setup_vpn_failing_fixture "${TEST_PEER_IP}" 0 1000 1000 "0x12345678" 'ENABLE_PING_CHECK=0' || fail "Fixture setup failed"
+	# Disable ping check so that only the byte counter decides
+	setup_vpn_failing_fixture "${TEST_PEER_IP}" 0 1000 500 "0x12345678" 'ENABLE_PING_CHECK=0' || fail "Fixture setup failed"
 
 	run bash "$TEST_SCRIPT" --fake
 	assert_success
@@ -1532,7 +1535,7 @@ EOF
 # bats test_tags=category:high-risk,priority:medium
 @test "Idle tunnel - Ping check disabled, idle not detected" {
 	# Purpose: Test verifies that idle tunnel is not detected when ping check is disabled
-	# Expected: Tunnel is marked as suspect/failed when bytes not increasing and ping disabled
+	# Expected: Tunnel is marked as suspect, but not failed, when bytes not increasing and ping disabled
 	# Importance: Ping check is required for idle tunnel detection
 	setup_vpn_failing_fixture "${TEST_PEER_IP}" 0 1000 1000 "0x12345678" 'ENABLE_PING_CHECK=0' "LOCATION_TEST_INTERNAL=\"${TEST_PEER_IP2}\"" || fail "Fixture setup failed"
 
@@ -1541,8 +1544,9 @@ EOF
 	# Should not detect idle tunnel (ping disabled)
 	assert_success
 	assert_file_exist "$LOG_FILE"
-	# Should mark as suspect/failed (bytes not increasing, ping disabled)
-	assert_log_contains_any "$LOG_FILE" "suspect" "bytes not increasing"
+	assert_log_contains "$LOG_FILE" "bytes not increasing"
+	assert_log_contains "$LOG_FILE" "not counted as a failure"
+	assert_log_not_contains "$LOG_FILE" "VPN check failed"
 
 	# Idle state should not be set
 	local idle_file

@@ -12,7 +12,7 @@
 #   This file is safe to source multiple times (idempotent).
 #   Constants are only defined if not already set.
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # shellcheck disable=SC2034

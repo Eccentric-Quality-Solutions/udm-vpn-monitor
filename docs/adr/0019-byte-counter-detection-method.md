@@ -48,8 +48,9 @@ We will use byte counters from `ip xfrm state` as the primary method for detecti
   4. If bytes are increasing: VPN is healthy (traffic flowing)
   5. If bytes are static and ping fails: VPN is broken (failure detected)
   6. If bytes are static and ping succeeds: VPN is idle but healthy (no failure, keepalive suggested)
-  7. If bytes are zero or decreasing: VPN is suspect (may indicate failure)
-  8. If byte counters unavailable but SA exists and ping succeeds: VPN is idle but healthy (fallback to ping check)
+  7. If bytes drop to zero or decrease: VPN is suspect (may indicate failure)
+  8. If bytes are static, or zero since the first check, and no ping can be run (ping disabled or no internal IP): idle and broken look the same, so a warning is logged and no failure is counted (see ADR-0014)
+  9. If byte counters unavailable but SA exists and ping succeeds: VPN is idle but healthy (fallback to ping check)
 - **Simplified Heuristics** (v0.2.0):
   - Removed complex traffic pattern analysis (historical samples, automatic pruning, rate calculations)
   - Uses simple logic: bytes increasing = healthy, bytes not increasing + ping fails = broken

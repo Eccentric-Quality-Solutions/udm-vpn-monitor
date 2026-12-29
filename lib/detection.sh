@@ -3,7 +3,7 @@
 # VPN status detection for UDM VPN Monitor
 # Handles VPN detection using xfrm, ipsec, and ping checks
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 # This file sources all detection modules:
 # - network_validation.sh: IP validation, default LAN ping source (ip addr on DEFAULT_LAN_INTERFACE)

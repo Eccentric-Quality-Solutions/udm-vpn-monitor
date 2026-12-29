@@ -3,7 +3,7 @@
 This file tracks planned improvements and tasks for the UDM VPN Monitor project.
 
 **Last Reviewed:** 2026-08-02  
-**Last Updated:** 2026-12-27
+**Last Updated:** 2026-12-28
 
 ## Human
 
@@ -32,6 +32,11 @@ Both values are estimates (ADR-0008). Needs one UDM on which a short VPN interru
 **Action:** Add `chmod 644` (or equivalent) for log files after create/rotate. State files already get `chmod 600` via `atomic_write_file()` in `lib/common.sh`.
 **Effort:** LOW
 **Benefit:** Explicit permissions improve consistency with state-file posture
+
+### Do not count unreadable byte counters as a failure without a ping target
+**Action:** In `check_xfrm_status()` (`lib/detection/xfrm_detection.sh`), when the SA exists but its byte counters cannot be read and no internal IP can be pinged, log a warning and return 0, as `check_byte_counters()` does for unchanged counters (ADR-0014). Today it counts as a failure and can lead to recovery.
+**Effort:** LOW
+**Benefit:** A healthy tunnel is not cut when there is no evidence that it is broken
 
 ---
 

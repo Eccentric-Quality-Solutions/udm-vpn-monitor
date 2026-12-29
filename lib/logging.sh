@@ -3,7 +3,7 @@
 # Logging functions for UDM VPN Monitor
 # Provides centralized logging functionality with timestamp and level support
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Load only once: modules source each other, which would load this file many times

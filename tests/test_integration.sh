@@ -284,17 +284,17 @@ RATE_LIMIT_WINDOW_MINUTES=60' || fail "Fixture setup failed"
 
 # bats test_tags=category:integration
 @test "integration: Byte counter tracking - bytes not increasing detected" {
-	# Purpose: Test verifies that the script correctly detects VPN failures when byte counters remain unchanged
-	# Expected: Script detects bytes not increasing and logs warning, incrementing failure counter
+	# Purpose: Test verifies that the script warns when byte counters remain unchanged and ping is disabled
+	# Expected: Script detects bytes not increasing and logs warning, without counting a failure
 	# Importance: Byte counter tracking is critical for detecting VPN tunnels that exist but aren't passing traffic
 	# Disable ping check so that bytes not increasing is detected as suspect (not idle but healthy)
 	setup_vpn_failing_fixture "${TEST_PEER_IP}" 0 1000 1000 "" 'TIER1_THRESHOLD=1' 'TIER2_THRESHOLD=3' 'TIER3_THRESHOLD=5' 'ENABLE_PING_CHECK=0' || fail "Fixture setup failed"
 
 	PATH="${TEST_DIR}:${PATH}" run bash "$TEST_SCRIPT" --fake
 
-	# Script may exit with code 1 when VPN check fails, which is expected
-	# Check that the log contains the expected message
+	assert_success
 	assert_file_contains "$LOG_FILE" "bytes not increasing"
+	assert_file_contains "$LOG_FILE" "not counted as a failure"
 
 	remove_mock_from_path
 }

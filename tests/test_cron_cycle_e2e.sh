@@ -73,7 +73,9 @@ EOF
 		'ENABLE_TIER2_IPSEC_RELOAD=1' \
 		'TIER1_THRESHOLD=1' \
 		'TIER2_THRESHOLD=3' \
-		'TIER3_THRESHOLD=5'
+		'TIER3_THRESHOLD=5' \
+		'ENABLE_PING_CHECK=1' \
+		"LOCATION_TEST_INTERNAL=\"${TEST_PEER_IP2}\""
 
 	local bytes_file="${TEST_DIR}/xfrm_bytes"
 	local part_file="${TEST_DIR}/partition_flag"
@@ -92,9 +94,12 @@ EOF
 	local i
 	for i in 1 2 3 4 5; do
 		if [[ "$i" -lt 4 ]]; then
+			# Stuck bytes count as a failure only when the ping fails too
 			echo 1000 >"$bytes_file"
+			mock_ping_failure >/dev/null
 		elif [[ "$i" -eq 4 ]]; then
 			echo 5000 >"$bytes_file"
+			mock_ping_success >/dev/null
 		else
 			# Run 5: keep bytes increasing so the tunnel is not classified as stuck again
 			echo 6000 >"$bytes_file"

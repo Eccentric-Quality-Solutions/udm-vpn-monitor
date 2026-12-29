@@ -3,7 +3,7 @@
 # XFRM detection functions for UDM VPN Monitor
 # Handles xfrm state parsing, byte counter detection, and SA checking
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Load only once: modules source each other, which would load this file many times
@@ -1000,7 +1000,8 @@ detect_sa_rekey() {
 #   $6: Diagnostic variable name (optional, if provided, detailed failure reason is stored here)
 #
 # Returns:
-#   0: Byte counters are valid (traffic flowing, idle but healthy, first check, or after rekey)
+#   0: Byte counters are valid (traffic flowing, idle but healthy, first check, or after rekey),
+#      or unchanged while no ping to an internal IP can tell idle from broken (logged as a warning)
 #   1: Byte counters are invalid (zero or broken tunnel)
 #
 # Side effects:
@@ -1134,14 +1135,15 @@ check_byte_counters() {
 					return 1
 				fi
 			else
-				# Ping check disabled or internal_peer_ip not provided - fail-safe behavior
+				# Ping check disabled or internal_peer_ip not provided - cannot tell idle from broken.
+				# Not a failure: recovery would cut a tunnel that is probably only idle.
 				local failure_reason="bytes=0 (first check, may be idle, ping check disabled)"
 				if [[ -n "$diagnostic_var" ]]; then
 					printf -v "$diagnostic_var" "%s" "$failure_reason"
-				else
-					handle_error "WARNING" "$location_name" "VPN suspect: SA exists but $failure_reason for $ip_display"
 				fi
-				return 1
+				# Log here as well: callers drop the diagnostic when the check passes
+				handle_error "WARNING" "$location_name" "VPN suspect: SA exists but $failure_reason for $ip_display - not counted as a failure"
+				return 0
 			fi
 		else
 			# Bytes dropped to zero after previously having traffic - likely broken
@@ -1215,19 +1217,16 @@ check_byte_counters() {
 				return 1
 			fi
 		else
-			# Ping check disabled - cannot determine if healthy idle or broken
-			# Mark as suspect since we can't verify health without ping check
-			# Return failure (1) so that primary_check_passed=0, allowing routing_issue to be
-			# properly detected and logged in determine_vpn_status
+			# Ping check disabled or internal_peer_ip not provided - cannot tell idle from broken.
+			# Not a failure: recovery would cut a tunnel that is probably only idle.
 			local warning_msg="bytes not increasing (current=$current_bytes, last=$last_bytes, ping check disabled)"
 			# Always populate diagnostic variable if provided (for failure type detection)
 			if [[ -n "$diagnostic_var" ]]; then
 				printf -v "$diagnostic_var" "%s" "$warning_msg"
 			fi
 			# Also log warning directly (even if diagnostic_var is provided) since it's a suspect condition
-			handle_error "WARNING" "$location_name" "VPN suspect: SA exists but $warning_msg for $ip_display"
-			# last_bytes not updated here (primary failed); caller will not persist for this peer
-			return 1
+			handle_error "WARNING" "$location_name" "VPN suspect: SA exists but $warning_msg for $ip_display - not counted as a failure"
+			return 0
 		fi
 	fi
 

@@ -3,7 +3,7 @@
 # Global state operations
 # Handles rate limiting, restart tracking, and state validation
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Get file modification time as timestamp

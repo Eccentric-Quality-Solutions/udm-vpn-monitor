@@ -19,7 +19,7 @@ When **`ENABLE_PING_CHECK=1`** (and internal IPs are configured), ping results *
 
 - Ping failure with SA present can mark the VPN as failed (`routing_issue` or idle/broken) and count toward tier thresholds
 - Ping success with no SA logs a warning about alternative routing (VPN already failed due to missing SA)
-- When **`ENABLE_PING_CHECK=0`** or no internal IPs are configured, ping is not run; detection relies on xfrm/byte counters only
+- When **`ENABLE_PING_CHECK=0`** or no internal IPs are configured, ping is not run; detection relies on xfrm/byte counters only. Unchanged byte counters are then logged as a warning, but do not count as a failure
 
 Ping is still **optional** and **supplementary** in the sense that it is not the sole signal — it combines with byte counter analysis rather than replacing it.
 
@@ -35,13 +35,14 @@ Ping is still **optional** and **supplementary** in the sense that it is not the
 ### Negative
 - **Potential Delay**: Routing issues may take longer to detect (until byte counters stop increasing)
 - **Requires Understanding**: Users need to understand ping warnings don't cause failures
+- **No Recovery Without a Ping Target**: Without ping or internal IPs, a tunnel whose SA exists but no longer passes traffic looks like an idle one and is not recovered. Configure internal IPs to detect this
 - **May Miss Some Issues**: Routing problems that don't affect byte counters may go undetected longer
 
 ## Implementation Details
 - **Ping Check Behavior**:
   - **Scenario 1a**: SA exists, byte counters **increasing**, ping fails → VPN marked as **FAILED** (routing issue), recovery can trigger after consecutive failures (see tier thresholds).
   - **Scenario 1b**: SA exists, byte counters **static/zero**, ping fails → VPN marked as **FAILED** (idle/broken), recovery can trigger.
-  - **Scenario 1c**: SA exists, ping fails, but **ENABLE_PING_CHECK=0** or **no internal IPs** configured → Ping is not run; VPN marked OK when bytes show traffic. Ping timeouts (e.g. manual tests) do not affect the monitor.
+  - **Scenario 1c**: SA exists, ping fails, but **ENABLE_PING_CHECK=0** or **no internal IPs** configured → Ping is not run; VPN marked OK when bytes show traffic, and also when they stay the same (warning logged). Ping timeouts (e.g. manual tests) do not affect the monitor.
   - **Scenario 2**: SA doesn't exist but ping succeeds → VPN marked as FAILED, WARNING logged (indicates alternative route)
 - **Ping Check Purpose**:
   - Early warning of connectivity issues
@@ -64,6 +65,7 @@ Ping is still **optional** and **supplementary** in the sense that it is not the
 - **Module**: Implemented in `lib/detection/ping_detection.sh` (`check_ping_connectivity()`) and `lib/detection/network_validation.sh` (`get_route_info()`, `build_route_message()`)
 
 ## Change History
+- **v0.9.1 (2026-12-28)**: Without ping or internal IPs, unchanged byte counters no longer count as a failure. Before, a tunnel without traffic for about 40 seconds was deleted, and then all tunnels were restarted.
 - **v0.8.0 (2026-02-14)**: When `ENABLE_PING_CHECK=1`, ping failure counts toward failure/tier escalation (previously warning-only). See CHANGELOG.md v0.8.0.
 
 ## Related ADRs

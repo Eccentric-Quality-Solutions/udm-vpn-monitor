@@ -3,7 +3,7 @@
 # Control module aggregate entry for UDM VPN Monitor
 # Sources operating mode and cron control helpers
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" 2>/dev/null || LIB_DIR=""

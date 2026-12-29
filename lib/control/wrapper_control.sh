@@ -3,7 +3,7 @@
 # Monitor wrapper process control for UDM VPN Monitor
 # Shared by uninstall.sh and vpn-monitor-control.sh
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Path to wrapper PID file under STATE_DIR

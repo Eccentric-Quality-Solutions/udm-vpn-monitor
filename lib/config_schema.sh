@@ -3,7 +3,7 @@
 # Configuration schema definition for UDM VPN Monitor
 # Defines validation rules for all configuration variables
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Location variable regex constants (lib/constants.sh); predicates live in location_parsing.sh

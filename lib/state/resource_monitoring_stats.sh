@@ -3,7 +3,7 @@
 # Resource monitoring statistics tracking
 # Handles success/failure counting and hourly summary logging for resource monitoring checks
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 # Track resource check result

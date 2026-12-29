@@ -10,7 +10,7 @@
 #
 # Designed for UniFi Dream Machine (UDM) running UniFi OS 4.3+
 #
-# Version: 0.9.0
+# Version: 0.9.1
 #
 
 set -euo pipefail

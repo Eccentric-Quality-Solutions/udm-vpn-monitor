@@ -87,9 +87,9 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 # bats test_tags=category:high-risk,priority:high
 @test "xfrm SA exists but byte counter stays same" {
-	# Purpose: Test verifies that the detection function correctly identifies VPN failures when byte counter remains unchanged between checks
-	# Expected: Function detects bytes not increasing and marks VPN as suspect or failed
-	# Importance: Stagnant byte counters indicate VPN tunnel is not passing traffic, a critical failure condition
+	# Purpose: Test verifies that the detection function warns when byte counter remains unchanged between checks and ping is disabled
+	# Expected: Function logs the VPN as suspect, but does not count a failure
+	# Importance: Without ping, an idle tunnel looks the same as a broken one; recovery would cut it
 	# Disable ping check so that bytes not increasing is detected as suspect (not idle but healthy)
 	setup_vpn_failing_fixture "${TEST_PEER_IP}" 0 1000 1000 "0x12345678" 'ENABLE_PING_CHECK=0' || fail "Fixture setup failed"
 
@@ -98,7 +98,9 @@ VPN_MONITOR_SCRIPT="${BATS_TEST_DIRNAME}/../vpn-monitor.sh"
 
 	# Should detect bytes not increasing
 	assert_file_exist "$LOG_FILE"
-	assert_log_contains_any "$LOG_FILE" "bytes not increasing" "suspect"
+	assert_log_contains "$LOG_FILE" "bytes not increasing"
+	assert_log_contains "$LOG_FILE" "not counted as a failure"
+	assert_log_not_contains "$LOG_FILE" "VPN check failed"
 
 	remove_mock_from_path
 }
