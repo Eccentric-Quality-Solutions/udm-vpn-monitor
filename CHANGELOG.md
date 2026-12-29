@@ -2,6 +2,12 @@
 
 All notable changes to the UDM VPN Monitor project will be documented in this file.
 
+## Unreleased
+
+### Changed
+- **Faster start**: Library modules that other modules also load (`common.sh`, `logging.sh`, `constants.sh`, `detection.sh` and three detection modules) are now loaded once per run. `common.sh` was loaded about 100 times.
+- **Tests**: Tests no longer ping the real network, and recovery tests no longer wait 3 seconds after each SA deletion. Flaky test detection runs every night instead of on pull requests, runs test files in parallel, and now recognizes the results.
+
 ## 0.9.0 - 2026-12-27
 
 ### Fixed

@@ -753,13 +753,15 @@ EOF
 	local script_pid=$!
 
 	# Wait for lockfile to exist (file-based sync using helper)
-	if ! wait_for_file "$lockfile" 1; then
+	if ! wait_for_file "$lockfile" 5; then
 		# Script may have finished too quickly - not a valid crash test
 		wait "$script_pid" 2>/dev/null || true
 		skip "Script completed before lockfile could be verified - unable to test crash recovery"
 	fi
 
 	# Kill script with SIGKILL (cannot be caught, simulates crash)
+	# Its child process holds the lock and would go on without it
+	pkill -KILL -P "$script_pid" 2>/dev/null || true
 	kill -KILL "$script_pid" 2>/dev/null || true
 	wait "$script_pid" 2>/dev/null || true
 

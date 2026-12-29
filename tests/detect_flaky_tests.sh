@@ -122,76 +122,50 @@ parse_args() {
 
 # Extract test results from a test run
 #
-# Parses the output from run_tests.sh --individual mode and extracts
-# test results into a structured format. Identifies PASSED, FAILED, and
-# TIMEOUT statuses for each test.
-#
 # Arguments:
-#   $1: results_file - Path to the test run output file
-#   $2: output_file - Path where extracted results will be written
-#
-# Returns:
-#   0: Always succeeds (even if no results found)
-#
-# Side Effects:
-#   - Creates or overwrites output_file
-#   - Output format: test_id|status (one per line)
-#
-# Examples:
-#   extract_test_results "logs/run_1.txt" "logs/run_1_extracted.txt"
-#
-# Note:
-#   - Expects input format: "PASSED: test_file.sh::test_name (duration)"
-#   - Handles lines with leading spaces
-#   - Skips lines that don't match the expected format
-#
+#   $1: results_file - Output of a parallel run_tests.sh run. GNU parallel puts the path of the
+#       test file and a tab in front of each line.
+#   $2: output_file - Written with one "test_file.sh::test name<tab>status" line per test.
+#       Status is PASSED (also for skipped tests), FAILED or TIMEOUT.
 extract_test_results() {
 	local results_file="$1"
 	local output_file="$2"
+	local result_regex=$'^([^\t]+)\t(ok|not ok) [0-9]+ (.*) in [0-9]+ms( # .*)?$'
+	local timeout_regex=$'^([^\t]+)\t.*# skip Test \'(.*)\' timed out after '
 
-	# Clear output file
-	: >"$output_file"
-
-	# Parse results file for test results
-	# Format: "PASSED: test_file.sh::test_name (duration)"
-	# Format: "FAILED: test_file.sh::test_name (duration)"
-	# Format: "TIMEOUT: test_file.sh::test_name (duration)"
-	# Note: The line may have leading spaces, and there may be "Output:" lines after
 	while IFS= read -r line; do
-		# Match lines like "PASSED: test_file.sh::test_name (123s)"
-		# or "  PASSED: test_file.sh::test_name (123s)" (with leading spaces)
-		if [[ "$line" =~ ^[[:space:]]*(PASSED|FAILED|TIMEOUT):[[:space:]]+(.+)[[:space:]]+\([0-9]+s\)$ ]]; then
-			local status="${BASH_REMATCH[1]}"
-			local test_id="${BASH_REMATCH[2]}"
-			# Normalize status to PASSED, FAILED, TIMEOUT
-			echo "${test_id}|${status}" >>"$output_file"
+		if [[ "$line" =~ $result_regex ]]; then
+			local status="PASSED"
+			[[ "${BASH_REMATCH[2]}" == "not ok" ]] && status="FAILED"
+			echo "${BASH_REMATCH[1]##*/}::${BASH_REMATCH[3]}"$'\t'"${status}"
+		elif [[ "$line" =~ $timeout_regex ]]; then
+			echo "${BASH_REMATCH[1]##*/}::${BASH_REMATCH[2]}"$'\t'"TIMEOUT"
 		fi
-	done <"$results_file"
+	done <"$results_file" >"$output_file"
 }
 
 # Run tests once and extract results
 #
-# Executes the test suite once in individual mode and extracts the results.
-# Uses unbuffered output when available to ensure all output is captured.
+# Executes the test suite once, with test files in parallel, and extracts the results.
 #
 # Arguments:
 #   $1: run_number - The current run number (for display purposes)
 #   $2: results_dir - Directory where results will be stored
 #
 # Returns:
-#   0: Always succeeds (test failures are captured, not propagated)
+#   0: Tests ran (test failures are captured, not propagated)
+#   Exits with 1 if the output holds no test results
 #
 # Side Effects:
 #   - Creates run_<number>.txt with full test output
 #   - Creates run_<number>_extracted.txt with parsed results
 #   - Prints progress messages to stdout
-#   - Runs tests via run_tests.sh --individual
+#   - Runs tests via run_tests.sh
 #
 # Examples:
 #   run_tests_once 1 "logs/flaky_detection_20240101_120000"
 #
 # Note:
-#   - Uses stdbuf if available for unbuffered output
 #   - Test failures are captured but don't stop execution
 #   - Relies on NUM_RUNS and RUN_SLOW_TESTS global/environment variables
 #
@@ -202,17 +176,15 @@ run_tests_once() {
 
 	echo -e "${BLUE}Run ${run_number}/${NUM_RUNS}: Running tests...${NC}"
 
-	# Run tests in individual mode to get per-test results
-	# Use unbuffered output to ensure we capture all results
-	if command -v stdbuf >/dev/null 2>&1; then
-		stdbuf -oL -eL -i0 "${SCRIPT_DIR}/run_tests.sh" --individual >"$results_file" 2>&1 || true
-	else
-		"${SCRIPT_DIR}/run_tests.sh" --individual >"$results_file" 2>&1 || true
-	fi
+	"${SCRIPT_DIR}/run_tests.sh" >"$results_file" 2>&1 || true
 
 	# Extract test results from the output
 	local extracted_file="${results_dir}/run_${run_number}_extracted.txt"
 	extract_test_results "$results_file" "$extracted_file"
+	if [[ ! -s "$extracted_file" ]]; then
+		echo -e "${RED}Error: No test results found in ${results_file} (is GNU parallel installed?)${NC}" >&2
+		exit 1
+	fi
 
 	echo -e "${GREEN}Run ${run_number}/${NUM_RUNS}: Complete${NC}"
 }
@@ -232,7 +204,6 @@ run_tests_once() {
 #
 # Side Effects:
 #   - Creates flaky_analysis.txt in results_dir with detailed report
-#   - Exports FLAKY_TEST_COUNT global variable
 #   - Prints summary to stdout with colored output
 #
 # Examples:
@@ -258,7 +229,7 @@ analyze_results() {
 	for run_file in "${results_dir}"/run_*_extracted.txt; do
 		[[ -f "$run_file" ]] || continue
 
-		while IFS='|' read -r test_id status; do
+		while IFS=$'\t' read -r test_id status; do
 			# Skip empty lines
 			[[ -z "$test_id" ]] && continue
 
@@ -301,13 +272,13 @@ analyze_results() {
 
 		# A test is flaky if it has both passes and failures/timeouts
 		if [[ $passed -gt 0 ]] && { [[ $failed -gt 0 ]] || [[ $timeout -gt 0 ]]; }; then
-			flaky_tests+=("$test_id|$passed|$failed|$timeout|$total")
+			flaky_tests+=("$test_id"$'\t'"$passed"$'\t'"$failed"$'\t'"$timeout"$'\t'"$total")
 		elif [[ $passed -eq $total ]]; then
-			stable_passed_tests+=("$test_id|$total")
+			stable_passed_tests+=("$test_id"$'\t'"$total")
 		elif [[ $failed -eq $total ]]; then
-			stable_failed_tests+=("$test_id|$total")
+			stable_failed_tests+=("$test_id"$'\t'"$total")
 		elif [[ $timeout -eq $total ]]; then
-			stable_timeout_tests+=("$test_id|$total")
+			stable_timeout_tests+=("$test_id"$'\t'"$total")
 		fi
 	done
 
@@ -333,7 +304,7 @@ analyze_results() {
 			echo "═══════════════════════════════════════════════════════════"
 			echo ""
 			for test_result in "${flaky_tests[@]}"; do
-				IFS='|' read -r test_id passed failed timeout total <<<"$test_result"
+				IFS=$'\t' read -r test_id passed failed timeout total <<<"$test_result"
 				echo "  ${test_id}"
 				echo "    Passed: ${passed}/${total} | Failed: ${failed}/${total} | Timeout: ${timeout}/${total}"
 			done
@@ -344,7 +315,7 @@ analyze_results() {
 			echo "Consistently Failing Tests (not flaky, but need fixing):"
 			echo "--------------------------------------------------------"
 			for test_result in "${stable_failed_tests[@]}"; do
-				IFS='|' read -r test_id total <<<"$test_result"
+				IFS=$'\t' read -r test_id total <<<"$test_result"
 				echo "  ${test_id} (failed ${total}/${NUM_RUNS} runs)"
 			done
 			echo ""
@@ -354,7 +325,7 @@ analyze_results() {
 			echo "Consistently Timing Out Tests (not flaky, but need fixing):"
 			echo "------------------------------------------------------------"
 			for test_result in "${stable_timeout_tests[@]}"; do
-				IFS='|' read -r test_id total <<<"$test_result"
+				IFS=$'\t' read -r test_id total <<<"$test_result"
 				echo "  ${test_id} (timed out ${total}/${NUM_RUNS} runs)"
 			done
 			echo ""
@@ -384,7 +355,7 @@ analyze_results() {
 		echo ""
 		echo -e "${RED}Flaky Tests:${NC}"
 		for test_result in "${flaky_tests[@]}"; do
-			IFS='|' read -r test_id passed failed timeout total <<<"$test_result"
+			IFS=$'\t' read -r test_id passed failed timeout total <<<"$test_result"
 			echo -e "  ${RED}✗${NC} ${test_id}"
 			echo -e "    Passed: ${passed}/${total} | Failed: ${failed}/${total} | Timeout: ${timeout}/${total}"
 		done
@@ -394,9 +365,6 @@ analyze_results() {
 	echo ""
 	echo "Detailed analysis saved to: ${output_file}"
 	echo ""
-
-	# Return flaky test count via global variable for CI
-	export FLAKY_TEST_COUNT=${#flaky_tests[@]}
 
 	# Return exit code based on whether flaky tests were found
 	if [[ ${#flaky_tests[@]} -gt 0 ]]; then
@@ -423,7 +391,6 @@ analyze_results() {
 #   - Creates results directory in logs/
 #   - Runs test suite NUM_RUNS times
 #   - Generates analysis report
-#   - Sets GITHUB_OUTPUT if running in GitHub Actions
 #   - Prints progress and summary to stdout
 #
 # Examples:
@@ -463,15 +430,6 @@ main() {
 	# Analyze results
 	echo -e "${BLUE}Analyzing results...${NC}"
 	analyze_results "$results_dir"
-	local exit_code=$?
-
-	# Save summary for CI (always write, even on error, so CI can access outputs)
-	if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-		echo "flaky_count=${FLAKY_TEST_COUNT:-0}" >>"$GITHUB_OUTPUT"
-		echo "results_dir=${results_dir}" >>"$GITHUB_OUTPUT"
-	fi
-
-	return $exit_code
 }
 
 # Run main

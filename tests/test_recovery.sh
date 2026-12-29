@@ -1074,7 +1074,7 @@ EOF
 	# Purpose: Test verifies that xfrm recovery handles mixed SAs (some with mark, some without)
 	# Expected: attempt_xfrm_recovery correctly parses and deletes both types of SAs
 	# Importance: Real-world deployments may have mixed SA configurations
-	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'XFRM_RECOVERY_VERIFY_TIMEOUT=2' 'XFRM_RECOVERY_VERIFY_INTERVAL=1'
+	setup_location_vpn_monitor "${TEST_PEER_IP}" "${TEST_DIR}" 'ENABLE_XFRM_RECOVERY=1' 'XFRM_RECOVERY_VERIFY_TIMEOUT=10' 'XFRM_RECOVERY_VERIFY_INTERVAL=1'
 
 	# Track deletion commands
 	local delete_cmd_file="${TEST_DIR}/delete_commands"

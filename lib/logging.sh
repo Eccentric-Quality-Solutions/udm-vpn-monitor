@@ -6,6 +6,10 @@
 # Version: 0.9.0
 #
 
+# Load only once: modules source each other, which would load this file many times
+[[ -n "${_LOGGING_LOADED:-}" ]] && return 0
+_LOGGING_LOADED=1
+
 # Source common utility functions
 # shellcheck source=lib/common.sh
 # Determine lib directory (where this file is located)

@@ -213,15 +213,9 @@ src 192.168.1.2 dst 10.0.0.1
 	source_recovery_module
 
 	# Create large xfrm output (exceeds default 51200 bytes)
-	local large_output=""
-	local i=0
-	while [[ $i -lt 10000 ]]; do
-		large_output="${large_output}src 192.168.1.2 dst ${TEST_PEER_IP}
-  proto esp spi 0x12345678
-  mode tunnel
-"
-		i=$((i + 1))
-	done
+	local large_output
+	large_output=$(printf "src 192.168.1.2 dst ${TEST_PEER_IP}\n  proto esp spi 0x12345678\n  mode tunnel\n%.0s" {1..1000})
+	assert [ "${#large_output}" -gt 51200 ]
 
 	# Call directly and capture return value
 	local sa_list=()

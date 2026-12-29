@@ -6,6 +6,10 @@
 # Version: 0.9.0
 #
 
+# Load only once: modules source each other, which would load this file many times
+[[ -n "${_DETECTION_NETWORK_VALIDATION_LOADED:-}" ]] && return 0
+_DETECTION_NETWORK_VALIDATION_LOADED=1
+
 # Source constants for magic numbers
 # shellcheck source=lib/constants.sh
 if [[ -z "${LIB_DIR:-}" ]]; then

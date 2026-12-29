@@ -25,6 +25,10 @@
 #
 # All modules should use these shared functions instead of duplicating logic.
 
+# Load only once: modules source each other, which would load this file many times
+[[ -n "${_COMMON_LOADED:-}" ]] && return 0
+_COMMON_LOADED=1
+
 # Colors for output (only set if not already defined to allow re-sourcing)
 [[ -z "${RED:-}" ]] && readonly RED='\033[0;31m'
 [[ -z "${GREEN:-}" ]] && readonly GREEN='\033[0;32m'

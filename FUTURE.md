@@ -12,6 +12,8 @@ Considerations for the future—avoid overarchitecting (YAGNI). Remove a bullet 
 
 - **Testing cleanup (low churn until touched)** — Refactor `test_recovery_multi_location_partial.sh` (and similar) to use `tests/fixtures/vpn_multi_location.bash`. Add regression test for vpn-monitor-wrapper single-instance lock (second instance exits). Improve `tests/test_lockfile.sh` case that relies on read-only dirs (timing/FS-dependent).
 
+- **Network namespace test in CI** — One small test with two namespaces (`ip netns`) and a real IPsec tunnel between them, to check what mocks cannot: parsing of real `ip -s xfrm state` output, real `ping` timing, and that deleting an SA stops traffic. Needs root, so CI only; it uses Ubuntu's tools, not those of UniFi OS. Priority: LOW.
+
 - **Shell API consistency (style / breaking-change candidates)** — (1) Output params: namerefs for scalars (`delete_stale_sas()` precedent) vs `eval`; MEDIUM effort. (2) `handle_error_or_exit_fake_mode`: always branch on its return (`lib/config/` has mixed patterns). (3) `handle_error`: fixed 4-arg shape so numeric messages aren’t mistaken for exit code—breaking; duplication among overloads addressed 2026-01-27; see `CODE_REVIEW_LESSONS_LEARNED.md`. (4) Widespread `source … 2>/dev/null`; stderr visibility—`lib/state.sh` and `lib/config.sh` already fail fast on missing `constants.sh`; rest in `docs/CODEBASE_REVIEW.md`. All LOW unless touched.
 
 - **DNS resolution enhancements** — Cache TTL (today: process-lifetime cache only); partial resolve for multi-IP names (today: first IP only); retries on transient failure.

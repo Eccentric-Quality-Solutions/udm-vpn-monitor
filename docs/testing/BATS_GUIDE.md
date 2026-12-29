@@ -554,6 +554,8 @@ mock_ip_interfaces_up "br0,eth0" "1"  # Interfaces UP, default route exists
 mock_ping_success  # Always succeeds, outputs packet loss info
 ```
 
+`standard_setup` already puts a ping that always succeeds in `PATH`, so tests never ping the real network. A test that needs another result creates its own mock (`mock_ping_failure`, `mock_ping_hang`, `mock_ping_selective`) and calls `add_mock_to_path`. A test that replaces `PATH` with system directories loses the default mock. `standard_setup` also sets `XFRM_RECOVERY_SLEEP_SECONDS=0`, so recovery tests do not wait after an SA deletion.
+
 These mocks enable comprehensive testing of network partition detection and interface state checks.
 
 **12. Comprehensive bats-file Assertions**:
@@ -2254,14 +2256,13 @@ The flaky test detection script:
 The script generates:
 - **Console Summary**: Colored summary showing stable and flaky tests
 - **Analysis Report**: Detailed report saved to `logs/flaky_detection_<timestamp>/flaky_analysis.txt`
-- **CI Integration**: Automatically runs on pull requests in CI
+- **CI Integration**: Runs every night (`.github/workflows/flaky-tests.yml`), and fails when it finds flaky tests
 
 ### CI Integration
 
-Flaky test detection runs automatically on pull requests via GitHub Actions. When flaky tests are detected:
-- A warning is posted in the workflow
+Flaky test detection runs every night via GitHub Actions, and can be started by hand. When flaky tests are detected:
+- The workflow run fails
 - Results are uploaded as artifacts
-- A comment is posted on the PR with details
 
 ## Test Isolation
 

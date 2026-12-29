@@ -12,6 +12,10 @@
 # - failure_analysis.sh: Failure type classification
 # - system_wide_failure.sh: System-wide failure detection
 
+# Load only once: modules source each other, which would load this file many times
+[[ -n "${_DETECTION_LOADED:-}" ]] && return 0
+_DETECTION_LOADED=1
+
 # Determine lib directory (where this file is located)
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" 2>/dev/null || {
 	echo "ERROR: Cannot determine lib directory from ${BASH_SOURCE[0]:-<unknown>}" >&2

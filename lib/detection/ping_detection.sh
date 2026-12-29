@@ -6,6 +6,10 @@
 # Version: 0.9.0
 #
 
+# Load only once: modules source each other, which would load this file many times
+[[ -n "${_DETECTION_PING_DETECTION_LOADED:-}" ]] && return 0
+_DETECTION_PING_DETECTION_LOADED=1
+
 # shellcheck source=lib/constants.sh
 # Determine lib directory (parent directory of detection/)
 # If LIB_DIR is already set (from parent), use it; otherwise determine from this file's location

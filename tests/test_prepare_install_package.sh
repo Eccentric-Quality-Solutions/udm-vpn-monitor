@@ -5,11 +5,15 @@
 
 load test_helper
 
-# Path to the prepare install package script
-PREPARE_SCRIPT="${BATS_TEST_DIRNAME}/../scripts/prepare_install_package.sh"
-
-# Project root directory
-PROJECT_ROOT="${BATS_TEST_DIRNAME}/.."
+# Build packages in a private copy of the project: the script writes to its project root, and
+# the deploy tests use the package there, possibly at the same time
+setup() {
+	standard_setup
+	PROJECT_ROOT="${TEST_DIR}/project"
+	PREPARE_SCRIPT="${PROJECT_ROOT}/scripts/prepare_install_package.sh"
+	mkdir "$PROJECT_ROOT"
+	(cd "${BATS_TEST_DIRNAME}/.." && cp -r lib manage scripts ./*.sh ./*.conf ./*.service "$PROJECT_ROOT")
+}
 
 # Expected files in the package
 EXPECTED_MAIN_FILES=(

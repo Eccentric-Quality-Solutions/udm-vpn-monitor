@@ -64,6 +64,7 @@ LIB_DIR="${BATS_TEST_DIRNAME}/../lib"
 # Side effects:
 #   - Creates TEST_DIR for this test using temp_make
 #   - Creates MOCK_DATA_DIR and MOCK_INSTALL_DIR
+#   - Puts a private crontab and a ping that always succeeds in PATH
 #   - Saves original PWD, HOME, PATH, and all test-related environment variables
 #   - Sets TEST_DIR, MOCK_DATA_DIR, MOCK_INSTALL_DIR environment variables
 #
@@ -126,6 +127,13 @@ standard_setup() {
 	# on it. Must precede the ORIGINAL_PATH save: remove_mock_from_path() resets
 	# PATH to that value mid-test and must not re-expose the system crontab.
 	mock_crontab
+
+	# Ping succeeds by default, so that no test depends on what answers on the
+	# network it runs in. A ping mock in TEST_DIR overrides this one.
+	mv "$(mock_ping_success)" "${TEST_DIR}/.mock-bin/ping"
+
+	# Skip the wait after an SA deletion (3 seconds in production): the mocks answer at once
+	export XFRM_RECOVERY_SLEEP_SECONDS=0
 
 	# Save PATH before any test-specific modifications (see add_mock_to_path)
 	ORIGINAL_PATH="${PATH}"

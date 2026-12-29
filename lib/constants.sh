@@ -15,6 +15,10 @@
 # Version: 0.9.0
 #
 
+# Load only once: modules source each other, which would load this file many times
+[[ -n "${_CONSTANTS_LOADED:-}" ]] && return 0
+_CONSTANTS_LOADED=1
+
 # Time conversion constants (in seconds)
 # Used for time-based calculations throughout the codebase
 [[ -z "${SECONDS_PER_MINUTE:-}" ]] && readonly SECONDS_PER_MINUTE=60
