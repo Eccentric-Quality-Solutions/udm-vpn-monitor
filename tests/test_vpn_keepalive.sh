@@ -592,3 +592,48 @@ EOF
 
 	remove_mock_from_path
 }
+
+# bats test_tags=category:unit,priority:high
+@test "vpn-keepalive.sh stop does not kill another process that reuses the PID" {
+	# Purpose: After a power loss the PID file remains, and its number can belong to any process
+	# Expected: Stop leaves that process alone and removes the stale PID file
+	# Importance: Stop runs as root and ends with KILL
+	setup_keepalive_test
+	local pidfile="${MOCK_INSTALL_DIR}/state/vpn-keepalive.pid"
+	sleep 60 3>&- &
+	local other_pid=$!
+	echo "$other_pid" >"$pidfile"
+
+	run bash "${MOCK_INSTALL_DIR}/vpn-keepalive.sh" stop
+	local other_alive=0
+	kill -0 "$other_pid" 2>/dev/null && other_alive=1
+	kill "$other_pid" 2>/dev/null || true
+
+	assert_success
+	assert_equal "$other_alive" 1
+	assert_file_not_exist "$pidfile"
+}
+
+# bats test_tags=category:unit,priority:high
+@test "vpn-keepalive.sh start works when another process reuses the PID" {
+	# Purpose: A stale PID file must not look like a running daemon
+	# Expected: Start replaces the PID with that of a new, running daemon
+	# Importance: Otherwise the keepalive stays off after a power loss
+	setup_keepalive_test
+	mock_ping_success >/dev/null
+	add_mock_to_path
+	local pidfile="${MOCK_INSTALL_DIR}/state/vpn-keepalive.pid"
+	sleep 60 3>&- &
+	local other_pid=$!
+	echo "$other_pid" >"$pidfile"
+
+	bash "${MOCK_INSTALL_DIR}/vpn-keepalive.sh" start >/dev/null 2>&1 3>&-
+	local daemon_pid
+	daemon_pid=$(cat "$pidfile")
+	kill "$other_pid" 2>/dev/null || true
+
+	assert_not_equal "$daemon_pid" "$other_pid"
+	run bash "${MOCK_INSTALL_DIR}/vpn-keepalive.sh" status
+	assert_success
+	assert_output --partial "is running (PID: ${daemon_pid})"
+}

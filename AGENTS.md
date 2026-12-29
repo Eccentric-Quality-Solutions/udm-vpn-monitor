@@ -209,6 +209,7 @@ These add to the adopted rules. Where the two disagree, this file wins.
 10. **Document learnings**: When discovering UDM-specific limitations or BATS behaviors, update relevant documentation, such as `UDM-Linux-Tools.md` or `docs/testing/BATS_GUIDE.md`.
 11. **Comments in code**: Keep them clear, and no longer than they need to be.
 12. **Before a commit**: Check that files the product needs are in `scripts/prepare_install_package.sh` and `install.sh`, and that decisions are recorded in `docs/adr/`.
+13. **Before proposing refactoring**: Check `docs/reference/DO_NOT_DO.md` for work that was decided against. Add an item there when the user rejects a proposal for a lasting reason.
 
 ### Never run shellcheck with `-x` / `--external-sources` on the whole tree
 

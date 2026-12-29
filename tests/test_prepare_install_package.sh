@@ -25,6 +25,7 @@ EXPECTED_MAIN_FILES=(
 )
 
 EXPECTED_LIB_FILES=(
+	"lib/anonymize.sh"
 	"lib/common.sh"
 	"lib/config.sh"
 	"lib/config_schema.sh"
@@ -404,4 +405,73 @@ EXPECTED_SCRIPT_FILES=(
 
 	# Clean up
 	rm -f "${PROJECT_ROOT}/udm-vpn-monitor.tar.gz"
+}
+
+# bats test_tags=category:unit
+@test "prepare_install_package.sh - packaged anonymizer runs from the extracted package" {
+	# Purpose: Test verifies that the package holds every library the anonymizer scripts load
+	# Expected: anonymize-logs.sh from the extracted package writes a log without the original address
+	# Importance: A missing library shows only when a packaged script runs, not in a list of files
+	run bash "$PREPARE_SCRIPT" --tar
+	assert_success
+
+	local extract_dir="${TEST_DIR}/extracted-run"
+	mkdir -p "$extract_dir"
+	tar -xzf "${PROJECT_ROOT}/udm-vpn-monitor.tar.gz" -C "$extract_dir"
+
+	echo "2026-12-28 10:00:00 [INFO] [SYSTEM] Checking peer 203.0.113.5 now" >"${TEST_DIR}/in.log"
+	run bash "${extract_dir}/scripts/anonymize/anonymize-logs.sh" -i "${TEST_DIR}/in.log" -o "${TEST_DIR}/out.log"
+	assert_success
+	run cat "${TEST_DIR}/out.log"
+	assert_output --partial "Checking peer"
+	refute_output --partial "203.0.113.5"
+}
+
+# bats test_tags=category:unit
+@test "prepare_install_package.sh fails when a listed file is missing" {
+	# Purpose: Test verifies that an incomplete package is never built
+	# Expected: Script names the missing file, exits with 1 and writes no package
+	# Importance: The release workflow publishes whatever this script reports as a success
+	rm "${PROJECT_ROOT}/lib/anonymize.sh"
+	run bash "$PREPARE_SCRIPT"
+	assert_failure 1
+	assert_output --partial "lib/anonymize.sh not found"
+	refute_output --partial "Package created successfully"
+	assert_file_not_exist "${PROJECT_ROOT}/udm-vpn-monitor.zip"
+}
+
+# bats test_tags=category:unit
+@test "prepare_install_package.sh fails when a module directory is missing" {
+	# Purpose: Test verifies that a missing module directory stops the build
+	# Expected: Script names the directory, exits with 1 and writes no package
+	# Importance: Without its modules the monitor cannot start on the UDM
+	rm -r "${PROJECT_ROOT}/lib/recovery"
+	run bash "$PREPARE_SCRIPT"
+	assert_failure 1
+	assert_output --partial "lib/recovery/ not found"
+	assert_file_not_exist "${PROJECT_ROOT}/udm-vpn-monitor.zip"
+}
+
+# bats test_tags=category:unit
+@test "prepare_install_package.sh - rebuild does not reuse the old package" {
+	# Purpose: Test verifies that nothing from an earlier build reaches the new package
+	# Expected: A file deleted from the project is not in the rebuilt zip, and a failed build leaves no zip
+	# Importance: The deploy scripts use whatever package lies in the project root
+	echo "# old" >"${PROJECT_ROOT}/lib/state/old_module.sh"
+	run bash "$PREPARE_SCRIPT"
+	assert_success
+	run unzip -l "${PROJECT_ROOT}/udm-vpn-monitor.zip"
+	assert_output --partial "lib/state/old_module.sh"
+
+	rm "${PROJECT_ROOT}/lib/state/old_module.sh"
+	run bash "$PREPARE_SCRIPT"
+	assert_success
+	run unzip -l "${PROJECT_ROOT}/udm-vpn-monitor.zip"
+	assert_output --partial "lib/anonymize.sh"
+	refute_output --partial "old_module.sh"
+
+	rm "${PROJECT_ROOT}/lib/anonymize.sh"
+	run bash "$PREPARE_SCRIPT"
+	assert_failure 1
+	assert_file_not_exist "${PROJECT_ROOT}/udm-vpn-monitor.zip"
 }

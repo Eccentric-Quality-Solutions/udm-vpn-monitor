@@ -38,6 +38,11 @@ Both values are estimates (ADR-0008). Needs one UDM on which a short VPN interru
 **Effort:** LOW
 **Benefit:** A healthy tunnel is not cut when there is no evidence that it is broken
 
+### Anonymizers: report a failed write of the output
+**Action:** In `anonymize-logs.sh`, `anonymize-firewall.sh` and `anonymize-ip-rules.sh`, return 1 when `cp "$temp_stage" "$output_file"` fails, as `anonymize-ipset.sh` does. Today they print "written to" and exit with 0, although there is no new output.
+**Effort:** LOW
+**Benefit:** An output file left by an earlier run is not mistaken for the new one
+
 ---
 
 **Note:** For additional future considerations that are less immediate, see [FUTURE.md](FUTURE.md).

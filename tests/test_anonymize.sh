@@ -2253,3 +2253,49 @@ EOF
 
 	anonymize_assert_success_with_output_partials "Auto-detecting files in directory" "Found firewall file" "Found IPv4 routes file"
 }
+
+# Run an anonymizer while sed fails to apply its replacement scripts
+#
+# Arguments:
+#   $1: Anonymizer script
+#   $2: Input file
+#   $3: Output file
+#
+# Side effects:
+#   Sets $status and $output through `run`
+run_anonymizer_with_failing_sed() {
+	local bin_dir="${TEST_DIR}/failing-sed" real_sed
+	real_sed=$(command -v sed)
+	mkdir -p "$bin_dir"
+	printf '#!/bin/bash\n[[ "$1" == "-Ef" ]] && exit 1\nexec "%s" "$@"\n' "$real_sed" >"${bin_dir}/sed"
+	chmod +x "${bin_dir}/sed"
+	PATH="${bin_dir}:${PATH}" run bash "$1" -i "$2" -o "$3"
+}
+
+# bats test_tags=category:unit,priority:high,anonymize:logs
+@test "anonymize-logs.sh fails without output when a replacement cannot be applied" {
+	# Importance: An empty file reported as success looks like a log without entries
+	local input_file="${TEST_DIR}/in.log"
+	echo "2026-12-28 10:00:00 [INFO] [SYSTEM] Checking peer 203.0.113.5 now" >"$input_file"
+
+	run_anonymizer_with_failing_sed "$ANONYMIZE_LOGS_SCRIPT" "$input_file" "${TEST_DIR}/out.log"
+	assert_failure 1
+	assert_output --partial "ERROR: Failed to replace ipv4"
+	assert_file_not_exist "${TEST_DIR}/out.log"
+}
+
+# bats test_tags=category:unit,priority:high,anonymize:ipset
+@test "anonymize-ipset.sh fails without output when a replacement cannot be applied" {
+	# Importance: The output would hold the original addresses although it is reported as anonymized
+	local input_dir="${TEST_DIR}/ipset-in"
+	mkdir -p "$input_dir"
+	printf 'create blockset hash:ip family inet\nadd blockset 203.0.113.5\n' >"${input_dir}/ipset.txt"
+
+	run_anonymizer_with_failing_sed "$ANONYMIZE_IPSET_SCRIPT" "${input_dir}/ipset.txt" "${TEST_DIR}/out.txt"
+	assert_failure 1
+	assert_output --partial "ERROR: Failed to replace set_name"
+	assert_file_not_exist "${TEST_DIR}/out.txt"
+	# The temporary copy of the input must not stay behind
+	run ls "$input_dir"
+	assert_output "ipset.txt"
+}

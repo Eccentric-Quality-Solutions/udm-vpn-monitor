@@ -80,7 +80,7 @@ trap cleanup EXIT
 #   $3: Array of file paths (relative to source)
 #
 # Returns:
-#   0: Always succeeds (warnings logged but don't fail)
+#   0: All files copied (exits with EXIT_GENERAL_ERROR if one is missing or unreadable)
 copy_files_with_validation() {
 	local source_dir="$1"
 	local dest_dir="$2"
@@ -93,13 +93,13 @@ copy_files_with_validation() {
 			# Check source file readability before copy operation (prevents hangs on unreadable files)
 			if command -v file_exists_and_readable >/dev/null 2>&1; then
 				if ! file_exists_and_readable "$source_file"; then
-					echo "Warning: Source file not readable, skipping: ${file}" >&2
-					continue
+					echo "Error: Source file not readable: ${file}" >&2
+					exit "${EXIT_GENERAL_ERROR:-1}"
 				fi
 			elif [[ ! -r "$source_file" ]]; then
 				# Fallback: basic check (may hang on some systems, but function not available)
-				echo "Warning: Source file not readable, skipping: ${file}" >&2
-				continue
+				echo "Error: Source file not readable: ${file}" >&2
+				exit "${EXIT_GENERAL_ERROR:-1}"
 			fi
 			# Create destination directory if needed
 			local dest_file_dir
@@ -109,7 +109,8 @@ copy_files_with_validation() {
 			cp "$source_file" "${dest_dir}/${file}"
 			echo "  Added: ${file}"
 		else
-			echo "Warning: ${file} not found, skipping" >&2
+			echo "Error: ${file} not found" >&2
+			exit "${EXIT_GENERAL_ERROR:-1}"
 		fi
 	done
 }
@@ -132,6 +133,7 @@ MAIN_FILES=(
 
 # Library files
 LIB_FILES=(
+	"lib/anonymize.sh"
 	"lib/common.sh"
 	"lib/config.sh"
 	"lib/config_schema.sh"
@@ -169,6 +171,9 @@ SCRIPT_FILES=(
 
 echo "Preparing install package..."
 
+# zip adds to an existing archive, and a failed build must not leave an old package to deploy
+rm -f "${REPO_ROOT:?}/${PACKAGE_NAME}"
+
 # Copy main files
 copy_files_with_validation "$REPO_ROOT" "$TEMP_DIR" "${MAIN_FILES[@]}"
 
@@ -194,8 +199,12 @@ for dir in "${MODULE_DIRS[@]}"; do
 			cp -r "${REPO_ROOT}/${dir}"/* "${TEMP_DIR}/${dir}/"
 			echo "  Added directory: ${dir}/"
 		else
-			echo "  Warning: ${dir}/ is empty, skipping" >&2
+			echo "Error: ${dir}/ is empty" >&2
+			exit "${EXIT_GENERAL_ERROR:-1}"
 		fi
+	else
+		echo "Error: ${dir}/ not found" >&2
+		exit "${EXIT_GENERAL_ERROR:-1}"
 	fi
 done
 

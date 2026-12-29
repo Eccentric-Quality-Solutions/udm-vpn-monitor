@@ -113,7 +113,7 @@ fi
 #
 # Returns:
 #   0: Daemon is running
-#   1: Daemon is not running (PID file doesn't exist, is unreadable, or process is not running)
+#   1: Daemon is not running (PID file doesn't exist, is unreadable, or process is not running or not the daemon)
 #
 is_running() {
 	if [[ ! -f "$PIDFILE" ]]; then
@@ -133,8 +133,9 @@ is_running() {
 		return 1
 	fi
 
-	if ! kill -0 "$pid" 2>/dev/null; then
-		# PID file exists but process is dead
+	# After a power loss the PID file remains, and its number can belong to another process
+	if ! kill -0 "$pid" 2>/dev/null || ! grep -qF "vpn-keepalive.sh" "/proc/${pid}/cmdline" 2>/dev/null; then
+		# PID file exists but the daemon is dead
 		rm -f "$PIDFILE"
 		return 1
 	fi

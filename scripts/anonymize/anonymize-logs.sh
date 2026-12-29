@@ -517,35 +517,18 @@ anonymize_log_file() {
 	fi
 	mv "${temp_stage}.2" "$temp_stage"
 
-	# Stage 1: hostnames
-	if [[ -s "$hostname_sed_script" ]]; then
-		sed -Ef "$hostname_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null || true
+	# Stop on any failure: the output must never hold original values
+	local stage sed_script_var
+	for stage in hostname mac location ipv6 ipv4; do
+		sed_script_var="${stage}_sed_script"
+		[[ -s "${!sed_script_var}" ]] || continue
+		if ! sed -Ef "${!sed_script_var}" "$temp_stage" >"${temp_stage}.2"; then
+			echo "ERROR: Failed to replace ${stage} values" >&2
+			rm -f "$temp_stage" "${temp_stage}.2"
+			return 1
+		fi
 		mv "${temp_stage}.2" "$temp_stage"
-	fi
-
-	# Stage 2: MAC addresses
-	if [[ -s "$mac_sed_script" ]]; then
-		sed -Ef "$mac_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null || true
-		mv "${temp_stage}.2" "$temp_stage"
-	fi
-
-	# Stage 3: locations
-	if [[ -s "$location_sed_script" ]]; then
-		sed -Ef "$location_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null || true
-		mv "${temp_stage}.2" "$temp_stage"
-	fi
-
-	# Stage 4: IPv6
-	if [[ -s "$ipv6_sed_script" ]]; then
-		sed -Ef "$ipv6_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null || true
-		mv "${temp_stage}.2" "$temp_stage"
-	fi
-
-	# Stage 5: IPv4
-	if [[ -s "$ipv4_sed_script" ]]; then
-		sed -Ef "$ipv4_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null || true
-		mv "${temp_stage}.2" "$temp_stage"
-	fi
+	done
 
 	# Copy final result to output
 	if [[ -n "$output_file" ]]; then

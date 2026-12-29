@@ -73,12 +73,13 @@ get_monitor_interval() {
 #   On failure: returns 1 (caller exits 0 to avoid cron failures)
 acquire_wrapper_lock() {
 	if command -v flock >/dev/null 2>&1; then
-		exec 9>"$PIDFILE"
+		# Append mode: a plain ">" would erase the running wrapper's PID before flock can refuse
+		exec 9>>"$PIDFILE"
 		if ! flock -n 9; then
 			exec 9>&-
 			return 1
 		fi
-		echo "$$" >&9
+		echo "$$" >"$PIDFILE"
 		trap 'exec 9>&-; rm -f "$PIDFILE"; exit 0' EXIT INT TERM
 		return 0
 	fi

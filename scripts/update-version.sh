@@ -88,40 +88,6 @@ if [[ ! "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 	exit 1
 fi
 
-# Escape string for sed regex pattern
-#
-# Escapes special regex characters in a string for use in sed pattern matching.
-# This ensures that literal strings are matched correctly in sed regex patterns
-# rather than being interpreted as regex metacharacters.
-#
-# Arguments:
-#   $1: Value to escape
-#
-# Returns:
-#   0: Always succeeds
-#
-# Output:
-#   Prints escaped string to stdout
-escape_sed_regex() {
-	local value="$1"
-	# Escape regex special characters: [ \ . * ^ $ ( ) + ? { |
-	# Use parameter expansion for better performance and to avoid shellcheck warnings
-	local result="$value"
-	result="${result//\\/\\\\}" # Escape backslashes first
-	result="${result//\./\\.}"  # Escape dots
-	result="${result//\[/\\[}"  # Escape [
-	result="${result//\*/\\*}"  # Escape *
-	result="${result//\^/\\^}"  # Escape ^
-	result="${result//\$/\\$}"  # Escape $
-	result="${result//\(/\\(}"  # Escape (
-	result="${result//\)/\\)}"  # Escape )
-	result="${result//\+/\\+}"  # Escape +
-	result="${result//\?/\\?}"  # Escape ?
-	result="${result//\{/\\{}"  # Escape {
-	result="${result//\|/\\|}"  # Escape |
-	echo "$result"
-}
-
 # Get current version number from a file
 #
 # Extracts the version number from a file by checking for SCRIPT_VERSION variable

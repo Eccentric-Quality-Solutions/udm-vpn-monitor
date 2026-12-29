@@ -1,4 +1,4 @@
-Considerations for the future—avoid overarchitecting (YAGNI). Remove a bullet when the behavior exists in-tree.
+Considerations for the future—avoid overarchitecting (YAGNI). Remove a bullet when the behavior exists in-tree. Work that was decided against is in [DO_NOT_DO.md](docs/reference/DO_NOT_DO.md).
 
 **Context:** Deploy scripts: `manage/`. Anonymization: `scripts/anonymize/`. State: `lib/state/` (per-peer state with location as parameter; no `location_state.sh`). Tests: 90 `tests/test_*.sh`; mapping in `docs/testing/RELEVANT_TESTS.md`. For `ip` / `ip -s xfrm state` mocks, use `tests/test_helper.bash` and `tests/helpers/mocks.bash`—see `docs/testing/TEST_MAINTENANCE.md`.
 
@@ -10,7 +10,7 @@ Considerations for the future—avoid overarchitecting (YAGNI). Remove a bullet 
 
 - **Module unit tests (remaining gaps)** — Dedicated coverage exists for `recovery_state`, recovery orchestration helpers, `config_loading`, `config_validation`, and location parsing. Still thin: `recovery_verification.sh`, `ipsec_recovery.sh`, `xfrm_recovery.sh`, `config_defaults.sh` (mostly exercised via broader recovery/config integration tests).
 
-- **Testing cleanup (low churn until touched)** — Refactor `test_recovery_multi_location_partial.sh` (and similar) to use `tests/fixtures/vpn_multi_location.bash`. Add regression test for vpn-monitor-wrapper single-instance lock (second instance exits). Improve `tests/test_lockfile.sh` case that relies on read-only dirs (timing/FS-dependent).
+- **Testing cleanup (low churn until touched)** — Refactor `test_recovery_multi_location_partial.sh` (and similar) to use `tests/fixtures/vpn_multi_location.bash`. Improve `tests/test_lockfile.sh` case that relies on read-only dirs (timing/FS-dependent).
 
 - **Network namespace test in CI** — One small test with two namespaces (`ip netns`) and a real IPsec tunnel between them, to check what mocks cannot: parsing of real `ip -s xfrm state` output, real `ping` timing, and that deleting an SA stops traffic. Needs root, so CI only; it uses Ubuntu's tools, not those of UniFi OS. Priority: LOW.
 
@@ -27,3 +27,5 @@ Considerations for the future—avoid overarchitecting (YAGNI). Remove a bullet 
 - **Periodic summary config** — Network partition + resource hourly summaries use `SECONDS_PER_HOUR`; optional `NETWORK_PARTITION_SUMMARY_INTERVAL_MINUTES` (and resource twin) like `PING_SUMMARY_INTERVAL_MINUTES` (LOW).
 
 - **Anonymization** — (1) `set +u`/`set -u` array-empty boilerplate (~55×) → helper (`is_array_empty` style). (2) CIDR-aware `/8` `/16` network normalization in anon pipeline (≠ last-octet-only `/24`; see `CODE_REVIEW_LESSONS_LEARNED.md`).
+
+- **Package file list** — `install.sh` copies all of `lib/`, but `scripts/prepare_install_package.sh` lists each file (`LIB_FILES`, `MODULE_DIRS`), so a new file directly in `lib/` is missing from the package until it is added there. Copy all of `lib/` there too when the script is next edited. Keep the explicit list for `manage/`, because that folder can hold a real `deploy-udms.conf`. Priority: LOW.

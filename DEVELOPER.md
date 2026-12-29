@@ -1016,6 +1016,7 @@ udm-vpn-monitor/
 │   ├── ARCHITECTURE.md       # Architecture documentation
 │   ├── CODEBASE_REVIEW.md    # Comprehensive codebase review
 │   ├── ACCEPTABLE_RISKS.md   # Documented acceptable risks and limitations
+│   ├── DO_NOT_DO.md          # Work that was decided against, with the reasons
 │   └── ...                   # Additional documentation files
 ├── CHANGELOG.md              # Version history
 ├── DEVELOPER.md              # This file

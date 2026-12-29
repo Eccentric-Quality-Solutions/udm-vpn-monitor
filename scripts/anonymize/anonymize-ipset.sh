@@ -457,50 +457,19 @@ anonymize_ipset_file() {
 		return 1
 	}
 
-	# Stage 1: set names (must be first)
-	if [[ -s "$set_name_sed_script" ]]; then
-		if sed -Ef "$set_name_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null; then
-			mv "${temp_stage}.2" "$temp_stage"
-		else
-			echo "WARNING: sed failed for set names, continuing..." >&2
+	# Set names must be first
+	# Stop on any failure: the output must never hold original values
+	local stage sed_script_var
+	for stage in set_name hostname mac ipv6 ipv4; do
+		sed_script_var="${stage}_sed_script"
+		[[ -s "${!sed_script_var}" ]] || continue
+		if ! sed -Ef "${!sed_script_var}" "$temp_stage" >"${temp_stage}.2"; then
+			echo "ERROR: Failed to replace ${stage} values" >&2
+			rm -f "$temp_stage" "${temp_stage}.2"
+			return 1
 		fi
-	fi
-
-	# Stage 2: hostnames
-	if [[ -s "$hostname_sed_script" ]]; then
-		if sed -Ef "$hostname_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null; then
-			mv "${temp_stage}.2" "$temp_stage"
-		else
-			echo "WARNING: sed failed for hostnames, continuing..." >&2
-		fi
-	fi
-
-	# Stage 3: MAC addresses
-	if [[ -s "$mac_sed_script" ]]; then
-		if sed -Ef "$mac_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null; then
-			mv "${temp_stage}.2" "$temp_stage"
-		else
-			echo "WARNING: sed failed for MAC addresses, continuing..." >&2
-		fi
-	fi
-
-	# Stage 4: IPv6
-	if [[ -s "$ipv6_sed_script" ]]; then
-		if sed -Ef "$ipv6_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null; then
-			mv "${temp_stage}.2" "$temp_stage"
-		else
-			echo "WARNING: sed failed for IPv6, continuing..." >&2
-		fi
-	fi
-
-	# Stage 5: IPv4
-	if [[ -s "$ipv4_sed_script" ]]; then
-		if sed -Ef "$ipv4_sed_script" "$temp_stage" >"${temp_stage}.2" 2>/dev/null; then
-			mv "${temp_stage}.2" "$temp_stage"
-		else
-			echo "WARNING: sed failed for IPv4, continuing..." >&2
-		fi
-	fi
+		mv "${temp_stage}.2" "$temp_stage"
+	done
 
 	# Copy final result to output
 	if [[ -n "$output_file" ]]; then

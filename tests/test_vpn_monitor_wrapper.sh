@@ -157,3 +157,43 @@ EOF
 	assert_success
 	assert_output --partial "MONITOR_INTERVAL"
 }
+
+# bats test_tags=category:integration,priority:high
+@test "vpn-monitor-wrapper.sh second start keeps the PID of the running wrapper" {
+	# Purpose: Cron starts the wrapper every minute, so most starts find one already running
+	# Expected: The second start exits, the PID file still names the first wrapper, and stop ends it
+	# Importance: With an empty PID file, stop and uninstall leave the wrapper running
+	local inst="${TEST_DIR}/wrapper-second-start"
+	mkdir -p "${inst}/state" "${inst}/logs" "${inst}/bin"
+	echo "MONITOR_INTERVAL=10" >"${inst}/vpn-monitor.conf"
+	cp "$WRAPPER_SCRIPT" "${inst}/vpn-monitor-wrapper.sh"
+	cp -r "${BATS_TEST_DIRNAME}/../lib" "${inst}/lib"
+	printf '#!/bin/bash\nexit 0\n' >"${inst}/vpn-monitor.sh"
+	# Short sleeps let the wrapper react to TERM at once
+	printf '#!/bin/bash\nexec /bin/sleep 0.05\n' >"${inst}/bin/sleep"
+	chmod +x "${inst}/vpn-monitor.sh" "${inst}/bin/sleep"
+
+	local pidfile="${inst}/state/vpn-monitor-wrapper.pid"
+	PATH="${inst}/bin:${PATH}" bash "${inst}/vpn-monitor-wrapper.sh" >"${TEST_DIR}/wrapper.log" 2>&1 3>&- &
+	local wpid=$!
+	local waited=0
+	while [[ $waited -lt 50 ]] && [[ ! -s "$pidfile" ]]; do
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+
+	local second_status=0 pid_after_second stopped=1
+	timeout 5 bash "${inst}/vpn-monitor-wrapper.sh" >/dev/null 2>&1 3>&- || second_status=$?
+	pid_after_second=$(cat "$pidfile")
+
+	STATE_DIR="${inst}/state" bash -c 'source "$1/lib/common.sh"; source "$1/lib/control/wrapper_control.sh"; stop_monitor_wrapper' _ "$inst"
+	if kill -0 "$wpid" 2>/dev/null; then
+		stopped=0
+		kill -KILL "$wpid"
+	fi
+	wait "$wpid" 2>/dev/null || true
+
+	assert_equal "$second_status" 0
+	assert_equal "$pid_after_second" "$wpid"
+	assert_equal "$stopped" 1
+}
